@@ -2669,7 +2669,7 @@ static bool local_tts_try(msg_t &m, int idx, const char *url, const char *json)
     esp_http_client_config_t cfg = {};
     cfg.url = url;
     cfg.method = HTTP_METHOD_POST;
-    cfg.timeout_ms = 120000;
+    cfg.timeout_ms = 30000;
     cfg.buffer_size = 4096;
     cfg.event_handler = local_tts_on_data;
     if (!strncmp(url, "https://", 8)) {
@@ -2788,6 +2788,16 @@ static bool speak_busy(void)
 static bool speak_wait_idle(void)
 {
     int64_t deadline = now_us() + SPEAK_WAIT_CAP_US;
+    if (speak_busy()) {
+        ESP_LOGI(TAG, "speak: waiting (phase %d, mode %d, call_busy %d)",
+                 (int)s_turn.phase, (int)muse_state_mode(nullptr),
+#if CONFIG_MUSE_REALTIME_VOICE
+                 muse_voice_call_busy() ? 1 : 0
+#else
+                 0
+#endif
+        );
+    }
     while (speak_busy()) {
         if (now_us() > deadline) {
             return false;
@@ -2820,7 +2830,7 @@ static bool speak_fetch_try(const char *url, const char *json, speak_fetch_t *f)
     esp_http_client_config_t cfg = {};
     cfg.url = url;
     cfg.method = HTTP_METHOD_POST;
-    cfg.timeout_ms = 120000;
+    cfg.timeout_ms = 30000;
     cfg.buffer_size = 4096;
     cfg.event_handler = speak_on_data;
     cfg.user_data = f;
