@@ -50,6 +50,7 @@
 #include "network_proxy_tls.h"
 #include "esp_crt_bundle.h"
 #include "esp_random.h"
+#include "esp_system.h"
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_app_desc.h"
@@ -2726,6 +2727,29 @@ extern "C" cJSON *noise_ctrl_device_health_json(bool for_bug_report) {
                             heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     cJSON_AddNumberToObject(metrics, "heap_free_psram",
                             heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    // Why this boot happened, so an unexpected reboot can be told apart
+    // (panic / watchdog / brownout) from a plain power cycle afterwards.
+    {
+        const char *reason = "unknown";
+        switch (esp_reset_reason()) {
+            case ESP_RST_POWERON: reason = "poweron"; break;
+            case ESP_RST_EXT: reason = "external"; break;
+            case ESP_RST_SW: reason = "software"; break;
+            case ESP_RST_PANIC: reason = "panic"; break;
+            case ESP_RST_INT_WDT: reason = "interrupt_watchdog"; break;
+            case ESP_RST_TASK_WDT: reason = "task_watchdog"; break;
+            case ESP_RST_WDT: reason = "watchdog"; break;
+            case ESP_RST_DEEPSLEEP: reason = "deepsleep"; break;
+            case ESP_RST_BROWNOUT: reason = "brownout"; break;
+            case ESP_RST_SDIO: reason = "sdio"; break;
+            default: break;
+        }
+        cJSON_AddStringToObject(metrics, "reset_reason", reason);
+        cJSON_AddNumberToObject(metrics, "heap_min_free_psram",
+                                heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM));
+        cJSON_AddNumberToObject(metrics, "heap_min_free_internal",
+                                heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
+    }
     cJSON *battery_pct = nullptr, *battery_mv = nullptr;
     cJSON *charging = nullptr, *usb_power = nullptr;
 #if CONFIG_MUSE_ENABLED

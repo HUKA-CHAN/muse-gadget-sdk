@@ -109,21 +109,27 @@ same options; `tools/muse/gen_ellipsis_font.sh` regenerates them. Montserrat
 is by Julieta Ulanovsky and contributors, under the SIL Open Font License,
 version 1.1, as LVGL's built-in Montserrat fonts are.
 
-## Local replacement: Noto Sans CJK JP (full CJK, bpp2)
+## Local replacement: Noto Sans CJK JP (JIS kanji, bpp2)
 
 `muse_font_cjk_noto_16.c` in this tree is locally regenerated (gitignored)
 from Noto Sans CJK JP Regular instead of the upstream Noto Sans SC subset,
 so Japanese kanji do not render as tofu. Coverage: U+3000-30FF (kana),
-U+FF00-FFEF (fullwidth), U+4E00-9FFF (all CJK Unified Ideographs) and
-U+F900-FAFF glyphs present in the font: 21,821 glyphs, 16 px, bpp2
-(bpp4 would not fit the app partition).
+U+FF00-FFEF (fullwidth) and the JIS X 0208 level-1 + level-2 kanji
+(about 7,527 glyphs), 16 px, bpp2 (4-level anti-aliasing).
 
-Regenerate (extract the JP face from the TTC first, e.g. with fontTools):
+An earlier build carried every CJK Unified Ideograph (21,821 glyphs,
+bpp2). Its bitmaps + glyph descriptors are about 1.64 MB of rodata, and
+this board runs rodata from PSRAM (CONFIG_SPIRAM_RODATA), which left only
+about 300 KB of PSRAM heap free and the device rebooted intermittently.
+The JIS subset is about 0.56 MB, restoring roughly 1 MB of PSRAM heap;
+kanji outside JIS level 1+2 (rare name/place variants) show as boxes.
+
+Regenerate (extract the JP face from the TTC first, e.g. with fontTools;
+the kanji list is every U+4E00-9FFF codepoint encodable in EUC-JP):
 
     lv_font_conv --font NotoSansCJKjp-Regular.otf --size 16 --bpp 2 \
       --format lvgl --lv-include lvgl.h --lv-font-name muse_font_cjk_noto_16 --no-compress \
-      -r 0x3000-0x30FF -r 0xFF00-0xFFEF -r 0x4E00-0x9FFF \
-      -r <U+F900-FAFF codepoints present in the font> \
+      -r 0x3000-0x30FF -r 0xFF00-0xFFEF -r <JIS level-1+2 codepoints> \
       -o muse_font_cjk_noto_16.c
 
 Enable with `CONFIG_MUSE_CJK_FONT=y` + `CONFIG_MUSE_CJK_FONT_NOTO=y`.
