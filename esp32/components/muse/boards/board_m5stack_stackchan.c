@@ -53,6 +53,7 @@
 #include "muse_mem.h"
 #include "muse_pmu.h"
 #include "muse_state.h"
+#include "muse_chat.h"
 
 #define TAG "stackchan"
 
@@ -639,7 +640,8 @@ static void stackchan_motion_task(void *arg)
 
         /* Asleep (the screen dark) or powered off: torque and LEDs off once,
          * then no servo or LED writes until it wakes. */
-        if (mode == MUSE_MODE_OFF || muse_state_asleep()) {
+        if (mode == MUSE_MODE_OFF ||
+            (muse_state_asleep() && !muse_hatch_speak_playing())) {
             if (!quiet) {
                 scs_set_torque(SERVO_ID_YAW, false);
                 scs_set_torque(SERVO_ID_PITCH, false);
@@ -837,6 +839,20 @@ static void stackchan_motion_task(void *arg)
             stackchan_set_leds_rgb(0, 0, 0);
         }
         led_blink_override = servo_blink;
+
+        /* device.speak playback blink (owner request): keyed off the
+         * announcement actually playing, not the conversation mode, so
+         * it lights even if the mode has already fallen back to idle
+         * or the screen dozed. Same turquoise ~2 Hz as speaking. */
+        if (muse_hatch_speak_playing() && !low_battery) {
+            uint8_t brightness = (uint8_t)(90 + 130.0f * level);
+            if ((tick / 6) % 2 == 0) {
+                stackchan_set_leds_rgb(0, brightness, (uint8_t)(brightness * 0.75f));
+            } else {
+                stackchan_set_leds_rgb(0, 12, 9);
+            }
+            led_blink_override = true;
+        }
 
         /* Write goals only when they change (plus a 1 s refresh while
          * holding a look, which also re-checks pitch stall): re-sending

@@ -636,7 +636,13 @@ LV_FONT_DECLARE(muse_font_cjk_16)
 const lv_font_t *muse_lang_label_font(const char *text, const lv_font_t *plain)
 {
 #if CONFIG_MUSE_CJK_FONT
-    if (muse_text_has_cjk(text)) {
+    if (muse_text_has_cjk(text)
+#if CONFIG_MUSE_CJK_FONT_NOTO
+        /* The local Noto font carries ASCII/Latin too: use it wherever
+         * unscii-16 was the plain font, so Latin matches the Japanese. */
+        || plain == &lv_font_unscii_16
+#endif
+    ) {
         /* The CJK font has no ASCII: a copy that falls back to unscii-16,
          * or with CONFIG_MUSE_LATIN_FONT to the accented font (ASCII
          * included), draws a mixed label's other letters too. */

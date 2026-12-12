@@ -2768,6 +2768,12 @@ static bool local_tts_fetch(msg_t &m, int idx, const char *text)
 
 static QueueHandle_t s_speak_q;   /* char*, owned by the speak task once queued */
 static std::atomic<bool> s_speak_active{false};
+static std::atomic<bool> s_speak_playing{false};
+
+extern "C" bool muse_hatch_speak_playing(void)
+{
+    return s_speak_playing.load();
+}
 
 static bool speak_busy(void)
 {
@@ -2918,6 +2924,7 @@ static void speak_play(const char *text, const uint8_t *mp3, size_t len,
         vTaskDelay(pdMS_TO_TICKS(50));
     }
     muse_state_set_mode(MUSE_MODE_SPEAKING);
+    s_speak_playing = true;   /* board speaking indicators key off this */
     char shown[MUSE_CAPTION_MAX] = "";
     speak_caption(text, 0, shown, sizeof(shown));
     mp3dec_init(dec);
@@ -2963,6 +2970,7 @@ static void speak_play(const char *text, const uint8_t *mp3, size_t len,
         speak_caption(text, at, shown, sizeof(shown));
     }
     muse_state_set_level(0);
+    s_speak_playing = false;
     if (!aborted && muse_state_mode(nullptr) == MUSE_MODE_SPEAKING) {
         muse_state_set_mode(MUSE_MODE_IDLE);
     }

@@ -222,6 +222,11 @@ size_t muse_hatch_unescape(char *s);
  */
 int muse_hatch_speak(const char *text);
 
+/* True while a device.speak announcement is actually playing (not merely
+ * queued or being synthesized). Boards use it for speaking indicators
+ * that must not depend on the conversation mode. */
+bool muse_hatch_speak_playing(void);
+
 #ifdef __cplusplus
 }
 #endif

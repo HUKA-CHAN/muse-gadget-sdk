@@ -113,9 +113,12 @@ version 1.1, as LVGL's built-in Montserrat fonts are.
 
 `muse_font_cjk_noto_16.c` in this tree is locally regenerated (gitignored)
 from Noto Sans CJK JP Regular instead of the upstream Noto Sans SC subset,
-so Japanese kanji do not render as tofu. Coverage: U+3000-30FF (kana),
-U+FF00-FFEF (fullwidth) and the JIS X 0208 level-1 + level-2 kanji
-(about 7,527 glyphs), 16 px, bpp2 (4-level anti-aliasing).
+so Japanese kanji do not render as tofu. Coverage: ASCII and Latin (U+0020-007E, U+00A0-017F, U+2010-2027),
+U+3000-30FF (kana), U+FF00-FFEF (fullwidth) and the JIS X 0208
+level-1 + level-2 kanji (about 7,900 glyphs), 16 px, bpp2 (4-level
+anti-aliasing). With CONFIG_MUSE_CJK_FONT_NOTO the caption/label base
+font is this Noto font itself (not unscii-16), so Latin letters in
+captions and labels are anti-aliased like the Japanese.
 
 An earlier build carried every CJK Unified Ideograph (21,821 glyphs,
 bpp2). Its bitmaps + glyph descriptors are about 1.64 MB of rodata, and
@@ -129,6 +132,7 @@ the kanji list is every U+4E00-9FFF codepoint encodable in EUC-JP):
 
     lv_font_conv --font NotoSansCJKjp-Regular.otf --size 16 --bpp 2 \
       --format lvgl --lv-include lvgl.h --lv-font-name muse_font_cjk_noto_16 --no-compress \
+      -r 0x20-0x7E -r 0xA0-0x17F -r 0x2010-0x2027 \
       -r 0x3000-0x30FF -r 0xFF00-0xFFEF -r <JIS level-1+2 codepoints> \
       -o muse_font_cjk_noto_16.c
 
