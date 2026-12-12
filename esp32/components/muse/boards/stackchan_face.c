@@ -28,6 +28,7 @@
 #include "freertos/task.h"
 
 #include "muse_audio.h"
+#include "muse_chat.h"
 #include "muse_state.h"
 #include "stackchan_commands.h"
 
@@ -39,6 +40,10 @@ extern const uint8_t s_meow_end[] asm("_binary_stackchan_meow_raw_end");
 static void meow_task(void *arg)
 {
     (void)arg;
+    if (muse_hatch_speak_playing() || muse_state_mode(NULL) == MUSE_MODE_SPEAKING) {
+        vTaskDelete(NULL);
+        return;
+    }
     const int16_t *pcm = (const int16_t *)s_meow_start;
     size_t frames = (size_t)(s_meow_end - s_meow_start) / sizeof(int16_t);
     muse_audio_write(pcm, frames);
@@ -47,6 +52,14 @@ static void meow_task(void *arg)
 
 static void stackchan_meow_play(void)
 {
+    /* Never meow over speech (owner report 2026-12-13): a happy face
+     * sent while device.speak or a conversation reply is playing used
+     * to mix the meow into the voice, the same condition that already
+     * suppresses the happy head wiggle. A head pat or a happy face on
+     * its own still meows. */
+    if (muse_hatch_speak_playing() || muse_state_mode(NULL) == MUSE_MODE_SPEAKING) {
+        return;
+    }
     /* Rate-limit so repeated happy faces don't stack meows. */
     static int64_t s_last_meow_us;
     int64_t now = esp_timer_get_time();

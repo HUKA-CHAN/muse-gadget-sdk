@@ -46,6 +46,11 @@ CONFIG_LV_DRAW_SW_DRAW_UNIT_CNT=2
 CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
+# Like the 1.75C: only small allocations stay internal. At the sdkconfig.muse
+# default (4096) this board idles near 20 KB free DMA RAM, below what
+# display.draw_file's admission check must leave for the Noise session, so
+# draw_file always failed with "failed to allocate" while draw_url worked.
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=1024
 CONFIG_SPIRAM_IGNORE_NOTFOUND=n
 CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=8
 

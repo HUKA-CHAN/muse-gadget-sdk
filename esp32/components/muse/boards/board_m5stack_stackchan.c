@@ -197,8 +197,8 @@ void stackchan_happy_motion(void)
     }
     /* Never wiggle while talking (owner report 2026-12-13): a happy
      * face sent right before/after a device.speak used to mix the
-     * wiggle into the speech. The face and meow still happen; only
-     * the head motion is skipped. */
+     * wiggle into the speech. The face still happens; the head motion
+     * is skipped, and stackchan_face.c likewise skips the meow. */
     if (muse_hatch_speak_playing() || muse_state_mode(NULL) == MUSE_MODE_SPEAKING) {
         return;
     }
