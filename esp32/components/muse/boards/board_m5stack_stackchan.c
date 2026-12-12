@@ -112,6 +112,7 @@
 #define PY32_REG_GPIO_O_H      0x06
 #define PY32_REG_GPIO_PU_L     0x09
 #define PY32_REG_GPIO_PU_H     0x0A
+#define PY32_REG_GPIO_PD_H     0x0C
 #define PY32_REG_GPIO_DRV_L    0x13
 #define PY32_REG_GPIO_DRV_H    0x14
 #define PY32_REG_LED_CFG       0x24
@@ -544,14 +545,24 @@ static void py32_init(i2c_master_bus_handle_t bus)
     py32_set_bit(PY32_REG_GPIO_O_L, 0x01, true);   /* High -> enable servo power */
     vTaskDelay(pdMS_TO_TICKS(200));
 
-    /* Configure Pin 13 (RGB LED) as output, pull-up, push-pull */
+    /* Configure Pin 13 (RGB LED) as output, pull-up, push-pull. The
+     * pull-down must be cleared too (M5's BSP init order, and the old
+     * MuseChan fork's base_leds_init): left enabled it fights the LED
+     * data line and the base LEDs stay dark. */
     py32_set_bit(PY32_REG_GPIO_M_H, 0x20, true);   /* Pin 13 (bit 5 of high reg) */
     py32_set_bit(PY32_REG_GPIO_PU_H, 0x20, true);
+    py32_set_bit(PY32_REG_GPIO_PD_H, 0x20, false); /* No pull-down */
     py32_set_bit(PY32_REG_GPIO_DRV_H, 0x20, false);/* Push-pull */
 
     /* Set LED count to 12 and clear */
     py32_write_reg8(PY32_REG_LED_CFG, PY32_LED_COUNT & 0x3F);
     vTaskDelay(pdMS_TO_TICKS(50));
+    stackchan_set_leds_rgb(0, 0, 0);
+
+    /* Boot self-test: one bright amber flash so a dark base is visible
+     * as an LED-path fault, not a mode/pattern question. */
+    stackchan_set_leds_rgb(255, 140, 0);
+    vTaskDelay(pdMS_TO_TICKS(600));
     stackchan_set_leds_rgb(0, 0, 0);
 
     ESP_LOGI(TAG, "PY32 base IO expander initialized (ver=0x%02X, servo power on, 12 LEDs ready)", version);
@@ -569,9 +580,18 @@ static void stackchan_set_leds_rgb(uint8_t r, uint8_t g, uint8_t b)
         ram[i * 2] = (uint8_t)(c565 & 0xFF);
         ram[i * 2 + 1] = (uint8_t)((c565 >> 8) & 0xFF);
     }
-    py32_write_reg(PY32_REG_LED_RAM_START, ram, sizeof(ram));
-    /* Trigger refresh: bit 6 of REG_LED_CFG */
-    py32_write_reg8(PY32_REG_LED_CFG, (PY32_LED_COUNT & 0x3F) | (1 << 6));
+    esp_err_t err = py32_write_reg(PY32_REG_LED_RAM_START, ram, sizeof(ram));
+    if (err == ESP_OK) {
+        /* Trigger refresh: bit 6 of REG_LED_CFG */
+        err = py32_write_reg8(PY32_REG_LED_CFG, (PY32_LED_COUNT & 0x3F) | (1 << 6));
+    }
+    if (err != ESP_OK) {
+        static bool warned;
+        if (!warned) {
+            warned = true;
+            ESP_LOGW(TAG, "base LED write failed: %s", esp_err_to_name(err));
+        }
+    }
 }
 
 /* -------------------------------------------------------------------------
@@ -725,11 +745,11 @@ static void stackchan_motion_task(void *arg)
              * at this task's 25 Hz tick, dim (not dark) in the off phase
              * so it reads as a blink, not a dropout. device.speak sets
              * this mode too, so announcements blink the same way. */
-            uint8_t brightness = (uint8_t)(35 + 75.0f * level);
+            uint8_t brightness = (uint8_t)(90 + 130.0f * level);
             if ((tick / 6) % 2 == 0) {
                 stackchan_set_leds_rgb(0, brightness, (uint8_t)(brightness * 0.75f));
             } else {
-                stackchan_set_leds_rgb(0, 6, 5);
+                stackchan_set_leds_rgb(0, 12, 9);
             }
             break;
         }
@@ -806,7 +826,7 @@ static void stackchan_motion_task(void *arg)
                            mode != MUSE_MODE_SPEAKING && tick - last_move_tick < 25;
         if (servo_blink) {
             if ((tick / 6) % 2 == 0) {
-                stackchan_set_leds_rgb(55, 32, 0);
+                stackchan_set_leds_rgb(180, 100, 0);
             } else {
                 stackchan_set_leds_rgb(0, 0, 0);
             }
