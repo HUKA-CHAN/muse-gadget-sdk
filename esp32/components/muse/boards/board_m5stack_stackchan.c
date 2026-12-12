@@ -620,6 +620,7 @@ static void stackchan_motion_task(void *arg)
     int prev_target_yaw = YAW_CENTER, prev_target_pitch = PITCH_CENTER;
     uint32_t last_move_tick = 0;   /* last tick the goal changed (start-up centring counts) */
     bool led_blink_override = false;   /* servo blink owns the LEDs this tick */
+    bool prev_speak_blink = false;     /* for speak-blink edge logs */
     bool quiet = false;   /* asleep or off: torque and LEDs off, and nothing written */
 
     while (1) {
@@ -747,7 +748,7 @@ static void stackchan_motion_task(void *arg)
              * at this task's 25 Hz tick, dim (not dark) in the off phase
              * so it reads as a blink, not a dropout. device.speak sets
              * this mode too, so announcements blink the same way. */
-            uint8_t brightness = (uint8_t)(90 + 130.0f * level);
+            uint8_t brightness = (uint8_t)(170 + 85.0f * level);
             if ((tick / 6) % 2 == 0) {
                 stackchan_set_leds_rgb(0, brightness, (uint8_t)(brightness * 0.75f));
             } else {
@@ -844,12 +845,16 @@ static void stackchan_motion_task(void *arg)
          * announcement actually playing, not the conversation mode, so
          * it lights even if the mode has already fallen back to idle
          * or the screen dozed. Same turquoise ~2 Hz as speaking. */
-        if (muse_hatch_speak_playing() && !low_battery) {
-            uint8_t brightness = (uint8_t)(90 + 130.0f * level);
+        bool speak_blink = muse_hatch_speak_playing() && !low_battery;
+        if (speak_blink != prev_speak_blink) {
+            ESP_LOGI(TAG, "speak LED blink %s", speak_blink ? "on" : "off");
+            prev_speak_blink = speak_blink;
+        }
+        if (speak_blink) {
             if ((tick / 6) % 2 == 0) {
-                stackchan_set_leds_rgb(0, brightness, (uint8_t)(brightness * 0.75f));
+                stackchan_set_leds_rgb(0, 255, 190);
             } else {
-                stackchan_set_leds_rgb(0, 12, 9);
+                stackchan_set_leds_rgb(0, 20, 15);
             }
             led_blink_override = true;
         }
@@ -885,49 +890,40 @@ static void stackchan_camera_power(void)
  * and the old MuseChan fork. The espressif BSP never touches either
  * pin, so without this the PY32 LED engine runs but the LEDs stay
  * dark (the servos have their own VM_EN rail and keep working). */
-static void base_5v_enable(i2c_master_bus_handle_t bus)
+static void base_5v_enable(void)
 {
-    const i2c_device_config_t cfg = {
-        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
-        .device_address = 0x58, /* AW9523B */
-        .scl_speed_hz = 100000,
-    };
-    i2c_master_dev_handle_t dev = NULL;
-    if (i2c_master_bus_add_device(bus, &cfg, &dev) != ESP_OK) {
-        ESP_LOGW(TAG, "AW9523 add device failed; base 5V rail not enabled");
+    /* Go through the BSP's esp_io_expander handle, NOT raw register
+     * writes: the AW9523 driver caches the direction/output registers
+     * and rewrites them wholesale on every bsp_feature_enable() (LCD,
+     * touch, speaker, mic, camera...), so bits set behind its back --
+     * as a raw read-modify-write does -- are silently cleared the next
+     * time any feature is enabled. That is why the LEDs lit at boot
+     * (self-test, before the camera/speaker enables) but stayed dark
+     * while device.speak played: opening the speaker turned the 5 V
+     * rail back off. Setting the pins through the driver keeps its
+     * cache in sync, so later feature enables preserve them.
+     * BUS_OUT_EN = AW9523 P0_1 (pin 1), BOOST_EN = P1_7 (pin 15). */
+    esp_io_expander_handle_t io = bsp_io_expander_init();
+    if (!io) {
+        ESP_LOGW(TAG, "io expander unavailable; base 5V rail not enabled");
         return;
     }
-    /* CFG regs: 0 = output. OUT regs: latch. Read-modify-write so the
-     * BSP's LCD/touch/camera/speaker pins are left alone. */
-    const struct { uint8_t reg, mask; bool set; } ops[] = {
-        { 0x05, 0x80, false }, /* CFG_P1: BOOST_EN output */
-        { 0x04, 0x02, false }, /* CFG_P0: BUS_OUT_EN output */
-        { 0x03, 0x80, true },  /* OUT_P1: BOOST_EN on */
-        { 0x02, 0x02, true },  /* OUT_P0: BUS_OUT_EN on */
-    };
-    for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) {
-        uint8_t v = 0;
-        if (i2c_master_transmit_receive(dev, &ops[i].reg, 1, &v, 1, 50) != ESP_OK) {
-            ESP_LOGW(TAG, "AW9523 read 0x%02X failed", ops[i].reg);
-            continue;
-        }
-        uint8_t want = ops[i].set ? (uint8_t)(v | ops[i].mask)
-                                  : (uint8_t)(v & ~ops[i].mask);
-        if (want != v) {
-            const uint8_t buf[2] = { ops[i].reg, want };
-            if (i2c_master_transmit(dev, buf, sizeof(buf), 50) != ESP_OK) {
-                ESP_LOGW(TAG, "AW9523 write 0x%02X failed", ops[i].reg);
-            }
-        }
+    const uint32_t rail = IO_EXPANDER_PIN_NUM_1 | IO_EXPANDER_PIN_NUM_15;
+    esp_err_t err = esp_io_expander_set_dir(io, rail, IO_EXPANDER_OUTPUT);
+    if (err == ESP_OK) {
+        err = esp_io_expander_set_level(io, rail, 1);
     }
-    i2c_master_bus_rm_device(dev);
-    ESP_LOGI(TAG, "base 5V rail enabled (BOOST_EN + BUS_OUT_EN)");
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "base 5V rail enable failed: %s", esp_err_to_name(err));
+        return;
+    }
+    ESP_LOGI(TAG, "base 5V rail enabled (BOOST_EN + BUS_OUT_EN via io_expander)");
 }
 
 static esp_err_t init(void)
 {
     ESP_RETURN_ON_ERROR(bsp_i2c_init(), TAG, "i2c init");
-    base_5v_enable(bsp_i2c_get_handle());
+    base_5v_enable();
 
     /* Initialize AXP2101 PMU first for power sensing and power key */
     esp_err_t err = muse_pmu_init(bsp_i2c_get_handle(), true);
