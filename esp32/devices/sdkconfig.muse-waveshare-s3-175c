@@ -81,3 +81,7 @@ CONFIG_PM_PROFILING=y
 #   link.register.
 CONFIG_HOMEHUB_SETUP_TASKS_IN_PSRAM=y
 CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=1024
+
+# No home-network tunnel: the paired Muse must not reach the LAN
+# through this gadget (security review 2026-12-13).
+CONFIG_HOMEHUB_TUNNEL=n

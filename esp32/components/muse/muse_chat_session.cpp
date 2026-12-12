@@ -2671,6 +2671,7 @@ static bool local_tts_try(msg_t &m, int idx, const char *url, const char *json)
     cfg.method = HTTP_METHOD_POST;
     cfg.timeout_ms = 30000;
     cfg.buffer_size = 4096;
+    cfg.disable_auto_redirect = true;
     cfg.event_handler = local_tts_on_data;
     if (!strncmp(url, "https://", 8)) {
         cfg.crt_bundle_attach = esp_crt_bundle_attach;
@@ -2680,8 +2681,11 @@ static bool local_tts_try(msg_t &m, int idx, const char *url, const char *json)
         return false;
     }
     esp_http_client_set_header(client, "Content-Type", "application/json");
+    /* The auth token only ever goes over TLS: a plain-http endpoint
+     * (e.g. a LAN fallback) must not see the public endpoint's token,
+     * and redirects are disabled above so it cannot leak sideways. */
     const char *token = local_tts_token();
-    if (token && token[0]) {
+    if (token && token[0] && !strncmp(url, "https://", 8)) {
         esp_http_client_set_header(client, "X-Tts-Auth", token);
     }
     esp_http_client_set_post_field(client, json, (int)strlen(json));
@@ -2832,6 +2836,7 @@ static bool speak_fetch_try(const char *url, const char *json, speak_fetch_t *f)
     cfg.method = HTTP_METHOD_POST;
     cfg.timeout_ms = 30000;
     cfg.buffer_size = 4096;
+    cfg.disable_auto_redirect = true;
     cfg.event_handler = speak_on_data;
     cfg.user_data = f;
     if (!strncmp(url, "https://", 8)) {
@@ -2842,8 +2847,11 @@ static bool speak_fetch_try(const char *url, const char *json, speak_fetch_t *f)
         return false;
     }
     esp_http_client_set_header(client, "Content-Type", "application/json");
+    /* The auth token only ever goes over TLS: a plain-http endpoint
+     * (e.g. a LAN fallback) must not see the public endpoint's token,
+     * and redirects are disabled above so it cannot leak sideways. */
     const char *token = local_tts_token();
-    if (token && token[0]) {
+    if (token && token[0] && !strncmp(url, "https://", 8)) {
         esp_http_client_set_header(client, "X-Tts-Auth", token);
     }
     esp_http_client_set_post_field(client, json, (int)strlen(json));
