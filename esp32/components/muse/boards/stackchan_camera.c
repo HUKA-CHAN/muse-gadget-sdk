@@ -32,6 +32,7 @@
 #include "freertos/semphr.h"
 #include "mbedtls/base64.h"
 #include "photo_upload.h"
+#include "stackchan_commands.h"
 
 static const char *TAG = "stackchan.camera";
 static SemaphoreHandle_t s_lock;
@@ -71,6 +72,8 @@ bool stackchan_camera_capture(char **jpeg_base64, const char **error)
         *error = "camera busy";
         return false;
     }
+    /* Show on the face that a photo is being taken. */
+    stackchan_face_set("thinking");
     camera_frame_t frame;
     esp_err_t err = camera_capture(&frame);
     if (err != ESP_OK) {
@@ -79,6 +82,7 @@ bool stackchan_camera_capture(char **jpeg_base64, const char **error)
                  : err == ESP_ERR_NOT_SUPPORTED ? "camera unavailable"
                                                  : "camera capture failed";
         ESP_LOGW(TAG, "Muse camera capture failed: %s", esp_err_to_name(err));
+        stackchan_face_set("idle");
         atomic_store(&s_busy, false);
         return false;
     }
@@ -99,6 +103,7 @@ bool stackchan_camera_capture(char **jpeg_base64, const char **error)
         s_last_upload_error = upload_error;
     }
     camera_release(&frame);
+    stackchan_face_set("idle");
     *error = *jpeg_base64 ? NULL : "camera memory allocation failed";
     atomic_store(&s_busy, false);
     return *jpeg_base64 != NULL;

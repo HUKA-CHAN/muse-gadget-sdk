@@ -618,6 +618,16 @@ menu "Muse"
             URL; it carries no secrets. Keep your own address in the
             per-build sdkconfig only; never commit one here.
 
+    config MUSE_PHOTO_UPLOAD_TOKEN
+        string "Photo upload auth token (sent as the X-Photo-Auth header)"
+        depends on MUSE_HATCH
+        default ""
+        help
+            When set, the value is sent to the photo upload endpoint
+            as the X-Photo-Auth header so the LAN image store can
+            reject unauthenticated uploads. Keep real tokens in the
+            per-build sdkconfig only; never commit one here.
+
     config MUSE_LATIN_FONT
         bool "Show Vietnamese and other accented letters in captions"
         depends on MUSE_ENABLED && !MUSE_UI_FREEINK

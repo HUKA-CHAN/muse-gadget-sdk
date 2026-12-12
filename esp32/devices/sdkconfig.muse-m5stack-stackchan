@@ -78,3 +78,7 @@ CONFIG_CAMERA_PSRAM_DMA=y
 # CONFIG_HM1055_SUPPORT is not set
 # CONFIG_HM0360_SUPPORT is not set
 # CONFIG_MEGA_CCM_SUPPORT is not set
+
+# No home-network tunnel: the paired Muse must not reach the LAN
+# through this gadget (security review 2026-12-13).
+CONFIG_HOMEHUB_TUNNEL=n

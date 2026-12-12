@@ -21,9 +21,9 @@
  * CONFIG_MUSE_PHOTO_UPLOAD_URL in the per-build sdkconfig, so no
  * home-network address is committed to the source tree.
  *
- * The device has no reliable wall clock, so the file name is a
- * per-boot counter with a random boot id to keep names unique across
- * reboots: photo-<boot>-<seq>.jpg, e.g. photo-3f9a-001.jpg.
+ * The file name carries 128 bits of randomness
+ * (photo-<32 hex>.jpg) so stored photos cannot be enumerated by
+ * guessing names on the LAN store.
  */
 #include "photo_upload.h"
 
@@ -51,14 +51,12 @@ static const char *TAG = "photo.upload";
 /* Short, stable reasons for the log and the capture reply. */
 static const char *s_last_error;
 
-static uint32_t s_boot_id;
-static unsigned s_seq;
-
 static void make_filename(char *out, size_t cap)
 {
-    if (!s_boot_id) s_boot_id = esp_random() & 0xffff;
-    s_seq++;
-    snprintf(out, cap, "photo-%04x-%03u.jpg", (unsigned)s_boot_id, s_seq);
+    uint32_t r[4];
+    esp_fill_random(r, sizeof(r));
+    snprintf(out, cap, "photo-%08x%08x%08x%08x.jpg",
+             (unsigned)r[0], (unsigned)r[1], (unsigned)r[2], (unsigned)r[3]);
 }
 
 bool photo_upload_jpeg(const uint8_t *jpeg, size_t len,
@@ -85,6 +83,7 @@ bool photo_upload_jpeg(const uint8_t *jpeg, size_t len,
         .url = PHOTO_UPLOAD_URL,
         .method = HTTP_METHOD_POST,
         .timeout_ms = PHOTO_UPLOAD_TIMEOUT_MS,
+        .disable_auto_redirect = true,
     };
     esp_http_client_handle_t client = esp_http_client_init(&cfg);
     if (!client) {
@@ -96,6 +95,10 @@ bool photo_upload_jpeg(const uint8_t *jpeg, size_t len,
 
     esp_http_client_set_header(client, "Content-Type", "image/jpeg");
     esp_http_client_set_header(client, "X-Filename", filename);
+    if (CONFIG_MUSE_PHOTO_UPLOAD_TOKEN[0]) {
+        esp_http_client_set_header(client, "X-Photo-Auth",
+                                   CONFIG_MUSE_PHOTO_UPLOAD_TOKEN);
+    }
 
     bool ok = false;
     int64_t deadline_us = esp_timer_get_time() + (int64_t)PHOTO_UPLOAD_TIMEOUT_MS * 1000;
