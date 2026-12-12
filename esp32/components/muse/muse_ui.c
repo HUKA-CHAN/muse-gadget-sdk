@@ -1139,11 +1139,18 @@ static const lv_font_t *caption_font(void)
 #if CONFIG_MUSE_CJK_FONT || CONFIG_MUSE_EMOJI
     static lv_font_t font;
     if (!font.get_glyph_dsc) {
+#if CONFIG_MUSE_CJK_FONT_NOTO
+        /* The local Noto CJK JP font also carries ASCII/Latin, so it is
+         * the caption base itself: Latin letters are anti-aliased like
+         * the Japanese, not unscii's pixel shapes. */
+        font = CJK_FONT;
+#else
         font = lv_font_unscii_16;
+#endif
 #if CONFIG_MUSE_EMOJI
         font.fallback = &muse_font_emoji_16;
 #endif
-#if CONFIG_MUSE_CJK_FONT
+#if CONFIG_MUSE_CJK_FONT && !CONFIG_MUSE_CJK_FONT_NOTO
         font.fallback = &CJK_FONT;
 #if CONFIG_MUSE_LATIN_FONT || CONFIG_MUSE_EMOJI
         static lv_font_t cjk;   /* and a copy of that for accented letters and emoji among CJK */
@@ -1220,7 +1227,11 @@ static void set_caption_font(const char *caption)
     }
 #endif
 #if CONFIG_MUSE_CJK_FONT
-    if (muse_text_has_cjk(caption)) {
+    if (muse_text_has_cjk(caption)
+#if CONFIG_MUSE_CJK_FONT_NOTO
+        || muse_text_has_latin(caption)   /* Noto carries Latin too */
+#endif
+    ) {
         int lines = s_cjk_lines;
         int line_h = lv_font_get_line_height(caption_font());
         int space = lines > 1 ? CJK_LINE_SPACE : 2;
