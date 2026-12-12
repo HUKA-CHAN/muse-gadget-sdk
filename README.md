@@ -40,7 +40,10 @@ limitations under the License.
 >
 > These changes are ported to upstream commit `6a1630e` (2026-12-11),
 > the version running on the real gadget, and live on the
-> `local-tts-speak` branch.
+> `local-tts-speak` branch. The M5StackChan (MuseChan) variant
+> lives on the `musechan` branch of this repository. The Japanese
+> caption font is generated locally; see
+> `esp32/components/muse/fonts/README.md`.
 >
 > Everything below is the upstream README, unchanged.
 
