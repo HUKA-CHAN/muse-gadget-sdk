@@ -16,6 +16,34 @@ limitations under the License.
 
 # Muse Gadgets
 
+> **Fork note (Waveshare ESP32-S3-Touch-AMOLED-1.75C, used daily):** this
+> fork adds three things on top of the upstream SDK, all off or empty by
+> default, so a default build behaves like upstream.
+>
+> - **Local TTS** (`CONFIG_MUSE_LOCAL_TTS_URL`): when set, reply text is
+>   POSTed as JSON (`{"text": "..."}`) to that endpoint and the MP3 it
+>   returns is played through the normal reply path, so a small LAN
+>   service can speak with whatever voice you like (the upstream build
+>   paced captions with silence on this board). An optional fallback URL
+>   (`CONFIG_MUSE_LOCAL_TTS_FALLBACK_URL`) is tried once when the primary
+>   fails, for example off the home LAN, and an optional token
+>   (`CONFIG_MUSE_LOCAL_TTS_TOKEN`) is sent as the `X-Tts-Auth` header.
+>   Keep real URLs and tokens in the per-build `sdkconfig` only; never
+>   commit them.
+> - **`device.speak` device command:** `{"text": "..."}` speaks arbitrary
+>   text aloud in the reply voice and shows it on the caption line, for
+>   reminders and announcements. It queues (up to four) instead of
+>   interrupting a conversation, waits for the device to go idle, and a
+>   button press stops playback. Text is capped at 700 bytes.
+> - **`device.power_off` device command:** powers the gadget off until
+>   the power key is pressed.
+>
+> These changes are ported to upstream commit `6a1630e` (2026-12-11),
+> the version running on the real gadget, and live on the
+> `local-tts-speak` branch.
+>
+> Everything below is the upstream README, unchanged.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/images/muse-gadgets-dark.png">

@@ -132,6 +132,9 @@
 #if CONFIG_MUSE_ENABLED
 #include "muse_glue.h"
 #include "muse_input.h"
+#if CONFIG_MUSE_HATCH
+#include "muse_chat.h"
+#endif
 #include "muse_wakeword_glue.h"
 #include "muse_settings.h"
 #include "muse_passcode.h"
@@ -4504,6 +4507,32 @@ static cJSON *on_ws_command(
         led_status_show_animation();
         cJSON *result = cJSON_CreateObject();
         cJSON_AddBoolToObject(result, "ok", true);
+        return result;
+    }
+#endif
+    if (strcmp(command, "device.power_off") == 0) {
+        muse_input_request_power_off();
+        cJSON *result = cJSON_CreateObject();
+        cJSON_AddBoolToObject(result, "ok", true);
+        return result;
+    }
+#if CONFIG_MUSE_HATCH
+    if (strcmp(command, "device.speak") == 0) {
+        cJSON *text = cJSON_GetObjectItem(params, "text");
+        if (!cJSON_IsString(text) || !text->valuestring || !text->valuestring[0]) {
+            return command_error("missing_param", "text is required");
+        }
+        int ahead = muse_hatch_speak(text->valuestring);
+        if (ahead == -1) {
+            return command_error("queue_full", "speak queue is full");
+        }
+        if (ahead < 0) {
+            return command_error("not_configured", "no local TTS service configured");
+        }
+        cJSON *result = cJSON_CreateObject();
+        cJSON_AddBoolToObject(result, "ok", true);
+        cJSON_AddBoolToObject(result, "queued", ahead > 0);
+        cJSON_AddNumberToObject(result, "position", ahead);
         return result;
     }
 #endif

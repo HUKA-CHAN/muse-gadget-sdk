@@ -2190,6 +2190,23 @@ static char *build_register_json(void) {
                 "and connectivity_events, recent Wi-Fi, session and tunnel "
                 "outages with causes",
                 nullptr, nullptr);
+    add_command(commands, "device.power_off",
+                "Power the device off. It stays off until the power button "
+                "is pressed. Only use it when the human asks for it.",
+                nullptr, nullptr);
+#if CONFIG_MUSE_HATCH
+    {
+        cJSON *speak_required = cJSON_CreateObject();
+        cJSON_AddItemToObject(speak_required, "text",
+                              string_param("Text to speak aloud (up to 700 bytes; longer is cut)."));
+        add_command(commands, "device.speak",
+                    "Speak a short text aloud in the reply voice, showing it on "
+                    "the caption line. If a conversation is in progress it "
+                    "waits until the device is idle instead of interrupting; "
+                    "the result says how many announcements are ahead of it.",
+                    speak_required, nullptr);
+    }
+#endif
     add_command(commands, "device.guide",
                 "This device's usage guide (Markdown): what it is, its "
                 "controls and limits."
