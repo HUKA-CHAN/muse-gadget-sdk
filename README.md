@@ -16,6 +16,8 @@ limitations under the License.
 
 # Muse Gadgets
 
+> **Fork note:** This fork's modifications (local TTS voice replies, `device.speak`, `device.power_off`) live on the [`local-tts-speak`](../../tree/local-tts-speak) branch. This `main` branch tracks upstream.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/images/muse-gadgets-dark.png">
