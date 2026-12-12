@@ -195,6 +195,13 @@ void stackchan_happy_motion(void)
     if (!s_servos_ready) {
         return;
     }
+    /* Never wiggle while talking (owner report 2026-12-13): a happy
+     * face sent right before/after a device.speak used to mix the
+     * wiggle into the speech. The face and meow still happen; only
+     * the head motion is skipped. */
+    if (muse_hatch_speak_playing() || muse_state_mode(NULL) == MUSE_MODE_SPEAKING) {
+        return;
+    }
     int64_t now = esp_timer_get_time();
     if (now < s_look_until_us) {
         return;   /* an explicit look aim wins */
@@ -771,7 +778,11 @@ static void stackchan_motion_task(void *arg)
          * centring, and an explicit look cancels a running wiggle. */
         bool look_active = esp_timer_get_time() < s_look_until_us && !low_battery;
         bool happy_active = false;
-        if (look_active || low_battery) {
+        /* Speech cancels a running wiggle too: if playback starts
+         * mid-wiggle, stop it and let the centre target + settle
+         * below bring the head back to front. */
+        bool talking = mode == MUSE_MODE_SPEAKING || muse_hatch_speak_playing();
+        if (look_active || low_battery || talking) {
             s_happy_start_us = 0;
         } else if (s_happy_start_us) {
             happy_active = happy_motion_targets(esp_timer_get_time() - s_happy_start_us,
