@@ -596,6 +596,9 @@ static void stackchan_motion_task(void *arg)
     bool torque_active = true;
     uint32_t idle_settle_ticks = 0;
     int last_yaw = -1, last_pitch = -1;   /* last goals written; -1 = none */
+    int prev_target_yaw = YAW_CENTER, prev_target_pitch = PITCH_CENTER;
+    uint32_t last_move_tick = 0;   /* last tick the goal changed (start-up centring counts) */
+    bool led_blink_override = false;   /* servo blink owns the LEDs this tick */
     bool quiet = false;   /* asleep or off: torque and LEDs off, and nothing written */
 
     while (1) {
@@ -717,9 +720,17 @@ static void stackchan_motion_task(void *arg)
             target_pitch = PITCH_CENTER;
             target_yaw = YAW_CENTER;
 
-            /* Cheerful friendly turquoise LEDs reacting to speech level */
+            /* Cheerful friendly turquoise LEDs reacting to speech level,
+             * blinking while speaking (owner request): ~2 Hz square wave
+             * at this task's 25 Hz tick, dim (not dark) in the off phase
+             * so it reads as a blink, not a dropout. device.speak sets
+             * this mode too, so announcements blink the same way. */
             uint8_t brightness = (uint8_t)(35 + 75.0f * level);
-            stackchan_set_leds_rgb(0, brightness, (uint8_t)(brightness * 0.75f));
+            if ((tick / 6) % 2 == 0) {
+                stackchan_set_leds_rgb(0, brightness, (uint8_t)(brightness * 0.75f));
+            } else {
+                stackchan_set_leds_rgb(0, 6, 5);
+            }
             break;
         }
 
@@ -778,6 +789,34 @@ static void stackchan_motion_task(void *arg)
         /* Apply safety clamps (including runtime pitch stall limits) */
         target_yaw = clamp_int(target_yaw, YAW_MIN, YAW_MAX);
         target_pitch = clamp_int(target_pitch, s_pitch_stall.runtime_min, s_pitch_stall.runtime_max);
+
+        /* Servo-motion LED blink (owner request): while the head is
+         * actually moving -- the goal changed within the last second
+         * (a look aim, the happy wiggle's moving targets, the return
+         * to centre, the start-up centring) and torque is on -- blink
+         * warm amber at ~2 Hz, overriding the mode pattern above.
+         * Speaking keeps its own turquoise blink, and a held look
+         * (goal static) stops blinking once the head arrives. */
+        if (target_yaw != prev_target_yaw || target_pitch != prev_target_pitch) {
+            prev_target_yaw = target_yaw;
+            prev_target_pitch = target_pitch;
+            last_move_tick = tick;
+        }
+        bool servo_blink = torque_active && !low_battery &&
+                           mode != MUSE_MODE_SPEAKING && tick - last_move_tick < 25;
+        if (servo_blink) {
+            if ((tick / 6) % 2 == 0) {
+                stackchan_set_leds_rgb(55, 32, 0);
+            } else {
+                stackchan_set_leds_rgb(0, 0, 0);
+            }
+        } else if (led_blink_override && mode == MUSE_MODE_IDLE) {
+            /* Blink window over in idle (whose pattern writes nothing):
+             * don't leave the amber phase lit during a held look. Other
+             * modes repaint their pattern every tick anyway. */
+            stackchan_set_leds_rgb(0, 0, 0);
+        }
+        led_blink_override = servo_blink;
 
         /* Write goals only when they change (plus a 1 s refresh while
          * holding a look, which also re-checks pitch stall): re-sending
