@@ -16,6 +16,24 @@ limitations under the License.
 
 # Muse Gadgets
 
+> **Fork note (M5StackChan / MuseChan, used daily):** this branch
+> (`musechan`) ports the MuseChan features onto upstream commit
+> `6a1630e`, verified on the real gadget: GC0308 camera capture with
+> optional photo upload (`CONFIG_MUSE_PHOTO_UPLOAD_URL`, empty by
+> default), `stackchan.face` / `stackchan.look` / `stackchan.guide`,
+> head-touch pet reaction with a cat meow, quiet servo motion (only
+> centering, `look`, and happy/pet head shakes move), local TTS
+> (`CONFIG_MUSE_LOCAL_TTS_URL`, empty by default), `device.speak`,
+> `device.power_off`, and auto-dismissing options/reply cards.
+> Keep real URLs and tokens in the per-build `sdkconfig` only; never
+> commit them. The Japanese caption font is generated locally; see
+> `esp32/components/muse/fonts/README.md`.
+>
+> The Waveshare ESP32-S3-Touch-AMOLED-1.75C variant lives on the
+> `local-tts-speak` branch of this repository.
+>
+> Everything below is the upstream README, unchanged.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/images/muse-gadgets-dark.png">

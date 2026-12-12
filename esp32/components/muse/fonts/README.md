@@ -108,3 +108,22 @@ the `Montserrat-Medium.ttf` LVGL ships for its own Montserrat builds, with the
 same options; `tools/muse/gen_ellipsis_font.sh` regenerates them. Montserrat
 is by Julieta Ulanovsky and contributors, under the SIL Open Font License,
 version 1.1, as LVGL's built-in Montserrat fonts are.
+
+## Local replacement: Noto Sans CJK JP (full CJK, bpp2)
+
+`muse_font_cjk_noto_16.c` in this tree is locally regenerated (gitignored)
+from Noto Sans CJK JP Regular instead of the upstream Noto Sans SC subset,
+so Japanese kanji do not render as tofu. Coverage: U+3000-30FF (kana),
+U+FF00-FFEF (fullwidth), U+4E00-9FFF (all CJK Unified Ideographs) and
+U+F900-FAFF glyphs present in the font: 21,821 glyphs, 16 px, bpp2
+(bpp4 would not fit the app partition).
+
+Regenerate (extract the JP face from the TTC first, e.g. with fontTools):
+
+    lv_font_conv --font NotoSansCJKjp-Regular.otf --size 16 --bpp 2 \
+      --format lvgl --lv-include lvgl.h --lv-font-name muse_font_cjk_noto_16 --no-compress \
+      -r 0x3000-0x30FF -r 0xFF00-0xFFEF -r 0x4E00-0x9FFF \
+      -r <U+F900-FAFF codepoints present in the font> \
+      -o muse_font_cjk_noto_16.c
+
+Enable with `CONFIG_MUSE_CJK_FONT=y` + `CONFIG_MUSE_CJK_FONT_NOTO=y`.

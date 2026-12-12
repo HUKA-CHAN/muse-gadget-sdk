@@ -210,6 +210,18 @@ void muse_hatch_console(const char *type, const char *text, const char *fields, 
 /* Undoes the escapes in a line typed at the console (\n \r \t \\) in place; returns the length. */
 size_t muse_hatch_unescape(char *s);
 
+
+/*
+ * Speaks a short text outside a voice turn (device.speak), synthesized
+ * by the same local TTS service and voice as a reply, with the text on
+ * the caption line. It waits its turn: while a conversation is
+ * recording, waiting or speaking, queued texts hold until the device
+ * is idle. Returns how many announcements are ahead of this one
+ * (0: next, once idle), or -1 when the queue is full, -2 for empty
+ * text, -3 when no local TTS service is configured.
+ */
+int muse_hatch_speak(const char *text);
+
 #ifdef __cplusplus
 }
 #endif

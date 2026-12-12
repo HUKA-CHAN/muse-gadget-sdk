@@ -774,13 +774,27 @@ static esp_err_t on_http_event(esp_http_client_event_t *evt) {
     return ESP_OK;
 }
 
-// Is the client's current URL still https? A URL is fetched over HTTPS only,
-// through every redirect: never in cleartext.
+// MuseChan: plain http is allowed to a private-LAN address only, so the
+// paired Muse can show photos from the home image store (display.draw_url
+// with a LAN URL), as the MuseChan fork allowed. Everything else stays
+// https-only, through every redirect.
+static bool http_private_lan(const char *url) {
+    if (strncasecmp(url, "http://", 7) != 0) return false;
+    const char *h = url + 7;
+    unsigned a, b;
+    if (sscanf(h, "%u.%u.", &a, &b) != 2) return false;
+    return a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168);
+}
+
+static bool url_allowed(const char *url) {
+    return strncasecmp(url, "https://", 8) == 0 || http_private_lan(url);
+}
+
+// Is the client's current URL still allowed (https, or http to the LAN)?
 static bool still_https(fetch_t *f) {
-    // get_url truncates; the scheme is all that is needed.
-    char url[16];
+    char url[32];
     if (esp_http_client_get_url(f->http, url, sizeof(url)) != ESP_OK) return false;
-    return strncasecmp(url, "https://", 8) == 0;
+    return url_allowed(url);
 }
 
 static esp_err_t open_following_redirects(fetch_t *f, int *status) {
@@ -1005,9 +1019,9 @@ static bool start(const char *target, bool vm, int row, int gray_levels,
         *code = "unsupported";
         *message = "no network on a BLE-only gadget: draw_file takes a file from the VM";
         return false;
-    } else if (strncasecmp(target, "https://", 8) != 0) {
+    } else if (!url_allowed(target)) {
         *code = "invalid_params";
-        *message = "url must be https://";
+        *message = "url must be https:// (or http:// to a private LAN address)";
         return false;
     }
     if (row < MIN_ROW || row >= height) {

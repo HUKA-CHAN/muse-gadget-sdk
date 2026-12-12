@@ -2190,6 +2190,23 @@ static char *build_register_json(void) {
                 "and connectivity_events, recent Wi-Fi, session and tunnel "
                 "outages with causes",
                 nullptr, nullptr);
+    add_command(commands, "device.power_off",
+                "Power the device off. It stays off until the power button "
+                "is pressed. Only use it when the human asks for it.",
+                nullptr, nullptr);
+#if CONFIG_MUSE_HATCH
+    {
+        cJSON *speak_required = cJSON_CreateObject();
+        cJSON_AddItemToObject(speak_required, "text",
+                              string_param("Text to speak aloud (up to 700 bytes; longer is cut)."));
+        add_command(commands, "device.speak",
+                    "Speak a short text aloud in the reply voice, showing it on "
+                    "the caption line. If a conversation is in progress it "
+                    "waits until the device is idle instead of interrupting; "
+                    "the result says how many announcements are ahead of it.",
+                    speak_required, nullptr);
+    }
+#endif
     add_command(commands, "device.guide",
                 "This device's usage guide (Markdown): what it is, its "
                 "controls and limits."
@@ -2522,12 +2539,16 @@ static char *build_register_json(void) {
                 nullptr, nullptr);
 #endif
 
-#if CONFIG_MUSE_WATCHER_CAMERA || CONFIG_MUSE_P4_CSI_CAMERA || CONFIG_MUSE_MOSAICO_CAMERA
+#if CONFIG_MUSE_WATCHER_CAMERA || CONFIG_MUSE_P4_CSI_CAMERA || CONFIG_MUSE_MOSAICO_CAMERA || CONFIG_MUSE_STACKCHAN_CAMERA
     add_command(commands, "camera.capture",
 #if CONFIG_MUSE_WATCHER_CAMERA
                 "Capture one still JPEG frame from the SenseCAP Watcher camera. "
 #elif CONFIG_MUSE_P4_CSI_CAMERA
                 "Capture one still 1280x960 JPEG frame from the device camera. "
+#elif CONFIG_MUSE_STACKCHAN_CAMERA
+                "Capture one still 320x240 JPEG frame from the StackChan camera. "
+                "The photo is also uploaded to the LAN image store when configured; "
+                "the payload then carries uploaded_file (or upload_error). "
 #else
                 "Capture one still JPEG frame from the device camera. "
 #endif
@@ -2535,6 +2556,48 @@ static char *build_register_json(void) {
                 nullptr, nullptr);
     cJSON_AddNumberToObject(
         cJSON_GetObjectItem(commands, "camera.capture"), "timeout_ms", 30000);
+#endif
+
+#if CONFIG_MUSE_BOARD_M5STACK_STACKCHAN
+    // MuseChan commands ported from the MuseChan fork (handlers in app.c).
+    {
+        cJSON *face_required = cJSON_CreateObject();
+        cJSON_AddItemToObject(face_required, "face",
+                              string_param("idle, listening, thinking, speaking, happy, error, boot or off. "
+                                           "happy also meows and wiggles the head; "
+                                           "listening/thinking/speaking persist until set back to idle."));
+        add_command(commands, "stackchan.face",
+                    "Set the face expression. Mirror your state: thinking while "
+                    "working, speaking while replying, happy when pleased, "
+                    "then back to idle.",
+                    face_required, nullptr);
+        cJSON *look_required = cJSON_CreateObject();
+        cJSON *yaw_param = cJSON_CreateObject();
+        cJSON_AddStringToObject(yaw_param, "type", "integer");
+        cJSON_AddStringToObject(yaw_param, "description",
+                                "Head yaw, -128 (left) to 128 (right); 0 is centre.");
+        cJSON_AddItemToObject(look_required, "yaw", yaw_param);
+        cJSON *pitch_param = cJSON_CreateObject();
+        cJSON_AddStringToObject(pitch_param, "type", "integer");
+        cJSON_AddStringToObject(pitch_param, "description",
+                                "Head pitch, 0 (level) to 90 (down).");
+        cJSON_AddItemToObject(look_required, "pitch", pitch_param);
+        add_command(commands, "stackchan.look",
+                    "Aim the head; held briefly, then it returns to centre "
+                    "and the servos go quiet.",
+                    look_required, nullptr);
+        add_command(commands, "stackchan.guide",
+                    "StackChan-specific usage guide (Markdown): face, look, "
+                    "camera, captions and limits.",
+                    nullptr, nullptr);
+        cJSON *text_required = cJSON_CreateObject();
+        cJSON_AddItemToObject(text_required, "text",
+                              string_param("Short caption text; empty string clears it."));
+        add_command(commands, "display.show_text",
+                    "Show a short text on the caption line under the face. "
+                    "It stays until replaced or cleared.",
+                    text_required, nullptr);
+    }
 #endif
 
 #if CONFIG_HOMEHUB_BLE_COMMANDS

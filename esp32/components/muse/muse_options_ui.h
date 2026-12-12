@@ -19,5 +19,9 @@
 #include "lvgl.h"
 void muse_options_ui_start(int width, int height, bool round, const lv_font_t *font);
 void muse_options_ui_tick(bool available);
+/* Collapse the card now (display.show_animation); thread-safe, the tick
+ * applies it. The question itself is untouched: the Options button can
+ * reopen it while it is still unanswered. */
+void muse_options_ui_dismiss(void);
 /* The picker covers the screen: its touches are not the face's push-to-talk. */
 bool muse_options_ui_open(void);

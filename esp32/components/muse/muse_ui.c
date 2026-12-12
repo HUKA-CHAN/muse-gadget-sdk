@@ -631,6 +631,9 @@ static uint32_t s_presence_version, s_shown_presence_version;
 static bool s_meter_visible = true;
 static int s_ring_value = -1;
 static uint32_t s_caption_version;
+static uint32_t s_caption_since_ms;   /* lv_tick of the caption's last change */
+static bool s_caption_up;             /* a non-empty caption is showing */
+#define CAPTION_CLEAR_MS 30000        /* idle this long: the reply text leaves the face */
 static float s_next_power_update;
 static float s_next_settings_tick;
 static bool s_dark;
@@ -3860,6 +3863,16 @@ static void update_status(muse_mode_t mode, float now)
 #if CONFIG_MUSE_SMALL_FULL_REPLY
         s_caption_shown = shown[0] != '\0';
 #endif
+        s_caption_since_ms = lv_tick_get();
+        s_caption_up = shown[0] != '\0';
+    }
+    /* A reply (or a pushed show_text) must not stay on the face forever:
+     * once the turn is over and nothing new has arrived for a while,
+     * clear it. Pages arriving while speaking keep resetting the clock. */
+    if (s_caption_up && !s_home && mode == MUSE_MODE_IDLE &&
+        lv_tick_elaps(s_caption_since_ms) >= CAPTION_CLEAR_MS) {
+        s_caption_up = false;
+        muse_state_set_caption("%s", "");
     }
 #if CONFIG_MUSE_SMALL_FULL_REPLY
     if (s_small && !s_long) {
@@ -4623,6 +4636,10 @@ void muse_ui_image_hide_after(int ms)
 
 void muse_ui_image_hide(void)
 {
+    /* display.show_animation means "back to the face": the reply text
+     * and an expanded options card go too, not just the picture. */
+    muse_options_ui_dismiss();
+    muse_state_set_caption("%s", "");
     if (!s_ready) {
         return;
     }

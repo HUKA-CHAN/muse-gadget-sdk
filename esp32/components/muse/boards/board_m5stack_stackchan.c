@@ -43,6 +43,12 @@
 #include <string.h>
 
 #include "muse_board.h"
+#include "stackchan_commands.h"
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+#include "camera.h"
+#include "camera_gc0308.h"
+#include "boards/stackchan_camera.h"
+#endif
 #include "muse_audio.h"
 #include "muse_mem.h"
 #include "muse_pmu.h"
@@ -67,13 +73,17 @@
  * - Yaw:   defaultZeroPos=460, raw [0, 1000]
  * - Pitch: defaultZeroPos=620, angleLimit=[30, 870] (0.1 deg -> raw [629, 898]);
  *          recommended safe vertical range is 5..85 deg -> raw [636, 892].
- * Keep pitch strictly within [636, 880] so the head never hits the base.
+ * Keep pitch strictly within [620, 880] so the head never hits the base.
+ * Raw increases tilt the head UP (verified on device 2026-12-12: look
+ * pitch 30/60 raised the head). The old MuseChan fork centred at raw
+ * 620; upstream's 690 centre sat ~22 degrees up and looked too raised,
+ * so centre is 660 and PITCH_MIN returns to the fork's proven 620.
  */
 #define YAW_CENTER             460
 #define YAW_MIN                200
 #define YAW_MAX                720
-#define PITCH_CENTER           690
-#define PITCH_MIN              636
+#define PITCH_CENTER           660
+#define PITCH_MIN              620
 #define PITCH_MAX              880
 
 /* Feetech SCSCL registers & instructions */
@@ -136,6 +146,89 @@ static pitch_stall_t s_pitch_stall = {
     .runtime_min = PITCH_MIN,
     .runtime_max = PITCH_MAX,
 };
+
+/* stackchan.look (MuseChan command, ported from the MuseChan fork): an
+ * explicit head aim that overrides the motion task's own targets until it
+ * expires. Degrees follow the fork's convention: yaw -128..128 around
+ * centre, pitch 0 = level (PITCH_CENTER), larger = down (nodding);
+ * raw decreases as the head lowers. The motion loop clamps to this
+ * board's safe raw ranges. */
+static void pitch_stall_reset(void);
+static volatile int s_look_yaw_raw, s_look_pitch_raw;
+static volatile int64_t s_look_until_us;
+
+esp_err_t stackchan_head_look(int yaw_deg, int pitch_deg)
+{
+    if (!s_servos_ready) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    yaw_deg = yaw_deg < -128 ? -128 : yaw_deg > 128 ? 128 : yaw_deg;
+    pitch_deg = pitch_deg < 0 ? 0 : pitch_deg > 90 ? 90 : pitch_deg;
+    /* Angle-to-raw scale deg * 10 * 16 / 50; pitch raw decreases
+     * downward from centre. A fresh explicit aim also clears any
+     * runtime stall limits, whose ratchet otherwise kept the head
+     * from ever coming back down. */
+    s_pitch_stall.runtime_min = PITCH_MIN;
+    s_pitch_stall.runtime_max = PITCH_MAX;
+    pitch_stall_reset();
+    s_look_yaw_raw = YAW_CENTER + yaw_deg * 10 * 16 / 50;
+    s_look_pitch_raw = PITCH_CENTER - pitch_deg * 10 * 16 / 50;
+    s_look_until_us = esp_timer_get_time() + 10000000;   /* hold 10 s */
+    muse_state_poke();
+    return ESP_OK;
+}
+
+/* Happy wiggle (owner request): when the face turns happy -- an explicit
+ * stackchan.face happy or a head pat -- the head does a short, small
+ * side-to-side wiggle with a slight nod, then returns to centre and the
+ * motion task releases torque as usual. This and stackchan.look are the
+ * only things that move the head besides the start-up centring; the
+ * quiet-head behaviour otherwise stands. Keyframes are raw offsets from
+ * centre (yaw +/-40 raw is about +/-12 degrees, pitch -16 about 5 degrees down). */
+#define HAPPY_MOTION_US 2000000LL   /* whole wiggle: 2 s */
+static volatile int64_t s_happy_start_us;   /* 0 = not running */
+
+void stackchan_happy_motion(void)
+{
+    if (!s_servos_ready) {
+        return;
+    }
+    int64_t now = esp_timer_get_time();
+    if (now < s_look_until_us) {
+        return;   /* an explicit look aim wins */
+    }
+    if (s_happy_start_us && now - s_happy_start_us < 3000000) {
+        return;   /* already wiggling (or just did): don't stack */
+    }
+    s_happy_start_us = now;
+}
+
+/* Interpolated yaw/pitch raw targets for the wiggle at elapsed_us, or
+ * false once it is over. */
+static bool happy_motion_targets(int64_t elapsed_us, int *yaw_raw, int *pitch_raw)
+{
+    static const struct { int32_t ms; int16_t yaw; int16_t pitch; } keys[] = {
+        {    0,   0,  0 },
+        {  350, -40, -16 },
+        {  750,  40, -16 },
+        { 1150, -28,  -8 },
+        { 1550,  28,  -8 },
+        { 2000,   0,  0 },
+    };
+    int32_t ms = (int32_t)(elapsed_us / 1000);
+    if (ms < 0 || ms >= 2000) {
+        return false;
+    }
+    for (size_t i = 1; i < sizeof(keys) / sizeof(keys[0]); i++) {
+        if (ms <= keys[i].ms) {
+            float f = (float)(ms - keys[i - 1].ms) / (float)(keys[i].ms - keys[i - 1].ms);
+            *yaw_raw = YAW_CENTER + (int)(keys[i - 1].yaw + f * (keys[i].yaw - keys[i - 1].yaw));
+            *pitch_raw = PITCH_CENTER + (int)(keys[i - 1].pitch + f * (keys[i].pitch - keys[i - 1].pitch));
+            return true;
+        }
+    }
+    return false;
+}
 
 /* -------------------------------------------------------------------------
  * Feetech SCS0009 Serial Bus Servo Driver (with Pitch Stall Protection)
@@ -502,6 +595,7 @@ static void stackchan_motion_task(void *arg)
     muse_mode_t prev_mode = MUSE_MODE_BOOT;
     bool torque_active = true;
     uint32_t idle_settle_ticks = 0;
+    int last_yaw = -1, last_pitch = -1;   /* last goals written; -1 = none */
     bool quiet = false;   /* asleep or off: torque and LEDs off, and nothing written */
 
     while (1) {
@@ -557,17 +651,10 @@ static void stackchan_motion_task(void *arg)
 
         if (mode != prev_mode || woke) {
             ESP_LOGD(TAG, "Mode changed: %d -> %d", prev_mode, mode);
-
-            /* Re-enable torque when leaving idle into an active state */
-            if (mode != MUSE_MODE_IDLE && mode != MUSE_MODE_OFF && !low_battery) {
-                if (!torque_active) {
-                    scs_set_torque(SERVO_ID_YAW, true);
-                    scs_set_torque(SERVO_ID_PITCH, true);
-                    pitch_stall_reset();
-                    torque_active = true;
-                }
-            }
-            idle_settle_ticks = 0;
+            /* Quiet head (owner request): mode changes never take torque.
+             * Only an explicit stackchan.look (below) and the start-up
+             * centring move the servos; otherwise torque stays released
+             * so the head is silent. */
             prev_mode = mode;
         }
 
@@ -584,30 +671,10 @@ static void stackchan_motion_task(void *arg)
         }
 
         case MUSE_MODE_IDLE: {
+            /* Quiet head: no periodic glance. Torque release after
+             * centring is handled generically below. */
             target_pitch = PITCH_CENTER;
             target_yaw = YAW_CENTER;
-            idle_settle_ticks++;
-
-            /* After 35 ticks (~1.4s) settled in center: release servo torque and turn off LEDs (saves ~500mA!) */
-            if (idle_settle_ticks > 35 && torque_active) {
-                scs_set_torque(SERVO_ID_YAW, false);
-                scs_set_torque(SERVO_ID_PITCH, false);
-                pitch_stall_reset();
-                torque_active = false;
-                stackchan_set_leds_rgb(0, 0, 0); /* LEDs off in idle saves ~80mA */
-            }
-
-            /* On USB power only, do a subtle glance once every 30 seconds */
-            if (power.usb && idle_settle_ticks > 750) { /* 750 * 40ms = 30s */
-                idle_settle_ticks = 0;
-                scs_set_torque(SERVO_ID_YAW, true);
-                scs_set_torque(SERVO_ID_PITCH, true);
-                pitch_stall_reset();
-                torque_active = true;
-                int glance = (tick / 750 % 2 == 0) ? 55 : -55;
-                target_yaw = YAW_CENTER + glance;
-                target_pitch = PITCH_CENTER + 15;
-            }
             break;
         }
 
@@ -616,9 +683,8 @@ static void stackchan_motion_task(void *arg)
                 stackchan_set_leds_rgb(0, 0, 0);
                 break;
             }
-            /* Attentive posture: tilt head slightly up towards user (higher raw = tilt up) */
-            float attentive_nod = sinf(t * 2.5f) * 6.0f;
-            target_pitch = PITCH_CENTER + 25 + (int)attentive_nod;
+            /* Quiet head: no attentive nodding; LEDs only. */
+            target_pitch = PITCH_CENTER;
             target_yaw = YAW_CENTER;
 
             /* Soft glowing blue LEDs indicating active listening */
@@ -632,11 +698,9 @@ static void stackchan_motion_task(void *arg)
                 stackchan_set_leds_rgb(0, 0, 0);
                 break;
             }
-            /* Curious tilted posture while reasoning / thinking */
-            float tilt = sinf(t * 2.8f) * 25.0f;
-            float nod = cosf(t * 2.8f) * 12.0f;
-            target_yaw = YAW_CENTER + (int)tilt;
-            target_pitch = PITCH_CENTER + 20 + (int)nod;
+            /* Quiet head: no curious tilting; LEDs only. */
+            target_yaw = YAW_CENTER;
+            target_pitch = PITCH_CENTER;
 
             /* Soft purple / magenta shimmer */
             float pulse = 0.5f + 0.5f * sinf(t * 4.0f);
@@ -649,11 +713,9 @@ static void stackchan_motion_task(void *arg)
                 stackchan_set_leds_rgb(0, 0, 0);
                 break;
             }
-            /* Expressive conversational micro-movements synced with voice level */
-            float nod = sinf(t * 7.5f) * (10.0f + 22.0f * level);
-            float tilt = sinf(t * 3.2f) * (12.0f + 28.0f * level);
-            target_pitch = PITCH_CENTER + 10 + (int)nod;
-            target_yaw = YAW_CENTER + (int)tilt;
+            /* Quiet head: no conversational micro-movements; LEDs only. */
+            target_pitch = PITCH_CENTER;
+            target_yaw = YAW_CENTER;
 
             /* Cheerful friendly turquoise LEDs reacting to speech level */
             uint8_t brightness = (uint8_t)(35 + 75.0f * level);
@@ -668,15 +730,65 @@ static void stackchan_motion_task(void *arg)
             break;
         }
 
+        /* stackchan.look override: hold the commanded aim (torque back on
+         * even from idle) until it expires. Below it, the happy wiggle:
+         * a 2 s small head movement on the happy face / head pat. These
+         * are the only things that move the head besides the start-up
+         * centring, and an explicit look cancels a running wiggle. */
+        bool look_active = esp_timer_get_time() < s_look_until_us && !low_battery;
+        bool happy_active = false;
+        if (look_active || low_battery) {
+            s_happy_start_us = 0;
+        } else if (s_happy_start_us) {
+            happy_active = happy_motion_targets(esp_timer_get_time() - s_happy_start_us,
+                                                &target_yaw, &target_pitch);
+            if (!happy_active) {
+                s_happy_start_us = 0;   /* done: centre + settle + release below */
+            }
+        }
+        if (look_active || happy_active) {
+            if (look_active) {
+                target_yaw = s_look_yaw_raw;
+                target_pitch = s_look_pitch_raw;
+            }
+            if (!torque_active) {
+                scs_set_torque(SERVO_ID_YAW, true);
+                scs_set_torque(SERVO_ID_PITCH, true);
+                pitch_stall_reset();
+                torque_active = true;
+                last_yaw = last_pitch = -1;   /* force a fresh goal write */
+            }
+            idle_settle_ticks = 0;
+        } else if (torque_active) {
+            /* No look in effect: the target is centre (above). Give the
+             * head ~1.4 s to get there, then release torque so the servos
+             * go completely silent, whatever the mode. */
+            if (++idle_settle_ticks > 35) {
+                scs_set_torque(SERVO_ID_YAW, false);
+                scs_set_torque(SERVO_ID_PITCH, false);
+                pitch_stall_reset();
+                torque_active = false;
+                last_yaw = last_pitch = -1;
+                if (mode == MUSE_MODE_IDLE) {
+                    stackchan_set_leds_rgb(0, 0, 0); /* LEDs off in idle */
+                }
+            }
+        }
+
         /* Apply safety clamps (including runtime pitch stall limits) */
         target_yaw = clamp_int(target_yaw, YAW_MIN, YAW_MAX);
         target_pitch = clamp_int(target_pitch, s_pitch_stall.runtime_min, s_pitch_stall.runtime_max);
 
-        /* Update servo positions smoothly only when torque is active and not low battery */
-        if (torque_active && !low_battery && (tick % 2 == 0)) {
+        /* Write goals only when they change (plus a 1 s refresh while
+         * holding a look, which also re-checks pitch stall): re-sending
+         * the same goal at 12.5 Hz keeps the servos audibly busy. */
+        if (torque_active && !low_battery && (tick % 2 == 0) &&
+            (target_yaw != last_yaw || target_pitch != last_pitch || tick % 25 == 0)) {
             scs_write_pos(SERVO_ID_YAW, (uint16_t)target_yaw, 35, 0);
+            last_yaw = target_yaw;
             if (!pitch_check_stall(target_pitch)) {
                 scs_write_pos(SERVO_ID_PITCH, (uint16_t)target_pitch, 35, 0);
+                last_pitch = target_pitch;
             }
         }
     }
@@ -685,6 +797,13 @@ static void stackchan_motion_task(void *arg)
 /* -------------------------------------------------------------------------
  * Muse Board Interface Implementation
  * ------------------------------------------------------------------------- */
+
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+static void stackchan_camera_power(void)
+{
+    (void)bsp_feature_enable(BSP_FEATURE_CAMERA, true);
+}
+#endif
 
 static esp_err_t init(void)
 {
@@ -701,6 +820,28 @@ static esp_err_t init(void)
 
     /* Initialize PY32L020 Base IO Expander & WS2812C LEDs (with boot retry) */
     py32_init(bsp_i2c_get_handle());
+
+    /* Head-pat reaction (Si12T touch -> happy face + meow, no head motion) */
+    (void)stackchan_pet_start(bsp_i2c_get_handle());
+
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+    /* GC0308 camera: release its reset (AW9523 P1_0) and power the rail
+     * (AXP2101 ALDO3 3.3 V) through the BSP, then register the backend.
+     * Without this, camera.capture reports "camera unavailable". */
+    err = bsp_feature_enable(BSP_FEATURE_CAMERA, true);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "camera power enable failed: %s", esp_err_to_name(err));
+    }
+    /* Re-assert rail + reset before every capture: the sensor is powered
+     * down between captures and the shared PMU/expander may have been
+     * touched since boot. A sensor left in reset floats the DVP pins. */
+    camera_gc0308_set_power_cb(stackchan_camera_power);
+    if (stackchan_camera_prepare() != ESP_OK) {
+        ESP_LOGW(TAG, "Muse camera unavailable: no memory");
+    } else {
+        camera_register(camera_gc0308());
+    }
+#endif
 
     /* Initialize Servos UART (1 Mbps, GPIO 6 TX / GPIO 7 RX) */
     scs_uart_init();

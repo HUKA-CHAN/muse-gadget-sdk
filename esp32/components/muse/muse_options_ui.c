@@ -19,16 +19,33 @@
 #include "muse_options.h"
 #include "muse_state.h"
 #include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
 #include <math.h>
+#include <stdatomic.h>
+
+/* An expanded card the owner has already answered in the chat (or means
+ * to) must not sit on the face forever: collapse it after this long, and
+ * take the Options button with it. The question can still be answered in
+ * the chat, so nothing may remain on the face after the timeout. */
+#define OPTIONS_CARD_MS 30000
 
 static lv_obj_t *s_overlay, *s_panel, *s_open;
 static const lv_font_t *s_font;
 static muse_options_t *s_view;
 static uint32_t s_seen_generation, s_seen_revision;
 static bool s_expanded;
+static bool s_button_suppressed;       /* card timed out / dismissed: no Options button */
+static uint32_t s_expanded_since_ms;   /* lv_tick when the card expanded */
+static atomic_bool s_dismiss;          /* muse_options_ui_dismiss(), any task */
 static lv_point_t s_press_point;
 static bool s_dragged;
 static volatile bool s_shown;   /* read by the boards' touch-hold detectors */
+
+void muse_options_ui_dismiss(void)
+{
+    atomic_store(&s_dismiss, true);
+}
 
 bool muse_options_ui_open(void)
 {
@@ -39,6 +56,7 @@ static void open_options(lv_event_t *e)
 {
     (void)e;
     s_expanded = true;
+    s_expanded_since_ms = lv_tick_get();
     muse_state_poke();
 }
 
@@ -75,10 +93,40 @@ static void select_option(lv_event_t *e)
     muse_state_nudge();
 }
 
+/* The question is the chat reply that carried the widget, Markdown and
+ * all: show a link's text, not "[text](url)". Returns text itself when
+ * there is no link, else a malloc'd copy the caller frees. */
+static const char *strip_links(const char *text, char **owned)
+{
+    *owned = NULL;
+    if (!strstr(text, "](")) return text;
+    char *out = malloc(strlen(text) + 1);
+    if (!out) return text;
+    char *w = out;
+    for (const char *p = text; *p; ++p) {
+        if (*p == '[') {
+            const char *close = strstr(p, "](");
+            const char *end = close ? strchr(close + 2, ')') : NULL;
+            if (end) {
+                memcpy(w, p + 1, (size_t)(close - (p + 1)));
+                w += close - (p + 1);
+                p = end;
+                continue;
+            }
+        }
+        *w++ = *p;
+    }
+    *w = '\0';
+    *owned = out;
+    return out;
+}
+
 static lv_obj_t *label(lv_obj_t *parent, const char *text)
 {
     lv_obj_t *obj = lv_label_create(parent);
-    lv_label_set_text(obj, text);
+    char *owned;
+    lv_label_set_text(obj, strip_links(text, &owned));
+    free(owned);
     lv_obj_set_width(obj, lv_pct(100));
     lv_label_set_long_mode(obj, LV_LABEL_LONG_MODE_WRAP);
     lv_obj_set_style_text_font(obj, s_font, 0);
@@ -150,8 +198,18 @@ void muse_options_ui_tick(bool available)
     if (have && s_view->generation != s_seen_generation) {
         s_seen_generation = s_view->generation;
         s_expanded = s_view->status == MUSE_OPTIONS_READY;
+        s_button_suppressed = false;
+        s_expanded_since_ms = lv_tick_get();
     }
     if (!have) s_expanded = false;
+    if (atomic_exchange(&s_dismiss, false)) {
+        s_expanded = false;
+        s_button_suppressed = true;   /* dismissed: leave nothing on the face */
+    }
+    if (s_expanded && lv_tick_elaps(s_expanded_since_ms) >= OPTIONS_CARD_MS) {
+        s_expanded = false;   /* answered elsewhere, or not now: stop covering the face */
+        s_button_suppressed = true;
+    }
     if (s_view->revision != s_seen_revision) {
         s_seen_revision = s_view->revision;
         lv_obj_clean(s_panel);
@@ -180,7 +238,8 @@ void muse_options_ui_tick(bool available)
     }
     bool unanswered = have && s_view->status == MUSE_OPTIONS_READY;
     if (!unanswered) s_expanded = false;
-    lv_obj_set_flag(s_open, LV_OBJ_FLAG_HIDDEN, !unanswered || !available || s_expanded);
+    lv_obj_set_flag(s_open, LV_OBJ_FLAG_HIDDEN,
+                    !unanswered || !available || s_expanded || s_button_suppressed);
     s_shown = have && available && s_expanded;
     lv_obj_set_flag(s_overlay, LV_OBJ_FLAG_HIDDEN, !s_shown);
 }

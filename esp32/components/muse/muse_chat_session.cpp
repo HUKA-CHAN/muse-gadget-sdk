@@ -60,6 +60,7 @@
 
 #include "esp_attr.h"
 #include "esp_crt_bundle.h"
+#include "esp_http_client.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_random.h"
@@ -79,7 +80,9 @@ extern "C" {
 #include "muse_account_api.h"
 #include "muse_link.h"
 #include "muse_settings.h"
+#include "muse_audio.h"
 #include "muse_state.h"
+#include "muse_voice.h"
 #include "muse_wifi.h"
 }
 #include "muse_chat_priv.h"
@@ -153,8 +156,8 @@ static_assert(MP3_BUF > MP3_POLL_ROOM + MP3_HOLD, "reads would stall with the MP
 #define AUTO_RETRY_MIN_US (5 * 1000000LL)  /* connecting without a turn, after a failure */
 #define AUTO_RETRY_MAX_US (120 * 1000000LL)
 #define FINAL_TIMEOUT_US (15 * 1000000LL)  /* release -> final transcript */
-#define REPLY_TIMEOUT_US (60 * 1000000LL)  /* chat posted -> first assistant message */
-#define TURN_CAP_US (180 * 1000000LL)
+#define REPLY_TIMEOUT_US (120 * 1000000LL)  /* chat posted -> first assistant message */
+#define TURN_CAP_US (300 * 1000000LL)
 #define SETTLE_US (3 * 1000000LL)          /* quiet period that ends a turn */
 #define BUSY_HOLD_US (20 * 1000000LL)      /* how long a busy agent keeps it open */
 #define TEXT_REPLY_TIMEOUT_US (5 * 60 * 1000000LL)   /* typed turns: agents can work a while */
@@ -2595,6 +2598,436 @@ static bool has_reply_text(void)
 }
 #endif
 
+static void tts_data(const uint8_t *data, size_t len);
+
+/*
+ * Local TTS: POST the reply text to a LAN TTS service and feed the MP3
+ * it returns into tts_data(), which the normal decode path plays. The
+ * primary URL is normally the home LAN service; the fallback URL is
+ * tried once when the primary fails, for use off the LAN. Returns
+ * false when no endpoint is configured, the reply has no text, or
+ * both endpoints fail, so the caller falls back to the existing
+ * behavior (captions paced with silence).
+ */
+#define LOCAL_TTS_MAX_CHARS 700
+
+static const char *local_tts_url(void)
+{
+#if defined(CONFIG_MUSE_LOCAL_TTS_URL)
+    return CONFIG_MUSE_LOCAL_TTS_URL;
+#else
+    return "";
+#endif
+}
+
+static const char *local_tts_fallback_url(void)
+{
+#if defined(CONFIG_MUSE_LOCAL_TTS_FALLBACK_URL)
+    return CONFIG_MUSE_LOCAL_TTS_FALLBACK_URL;
+#else
+    return "";
+#endif
+}
+
+static const char *local_tts_token(void)
+{
+#if defined(CONFIG_MUSE_LOCAL_TTS_TOKEN)
+    return CONFIG_MUSE_LOCAL_TTS_TOKEN;
+#else
+    return "";
+#endif
+}
+
+static bool local_tts_configured(void)
+{
+    const char *url = local_tts_url();
+    return url && url[0];
+}
+
+static esp_err_t local_tts_on_data(esp_http_client_event_t *evt)
+{
+    if (evt->event_id == HTTP_EVENT_ON_DATA) {
+        tts_data((const uint8_t *)evt->data, (size_t)evt->data_len);
+    }
+    return ESP_OK;
+}
+
+/* POST json to one endpoint; playback state is reset per attempt. */
+static bool local_tts_try(msg_t &m, int idx, const char *url, const char *json)
+{
+    m.tts = TTS_ACTIVE;
+    s_turn.tts_msg = idx;
+    s_turn.silent = false;
+    m.pcm_start = s_turn.pcm_out;
+    m.pcm_frames = 0;
+    s_turn.mp3_len = 0;
+    s_turn.mp3_ended = false;
+    s_turn.kbps = 0;
+    s_turn.down_rate = 0;
+    mp3dec_init(&s_turn.dec);
+
+    esp_http_client_config_t cfg = {};
+    cfg.url = url;
+    cfg.method = HTTP_METHOD_POST;
+    cfg.timeout_ms = 120000;
+    cfg.buffer_size = 4096;
+    cfg.event_handler = local_tts_on_data;
+    if (!strncmp(url, "https://", 8)) {
+        cfg.crt_bundle_attach = esp_crt_bundle_attach;
+    }
+    esp_http_client_handle_t client = esp_http_client_init(&cfg);
+    if (!client) {
+        return false;
+    }
+    esp_http_client_set_header(client, "Content-Type", "application/json");
+    const char *token = local_tts_token();
+    if (token && token[0]) {
+        esp_http_client_set_header(client, "X-Tts-Auth", token);
+    }
+    esp_http_client_set_post_field(client, json, (int)strlen(json));
+    esp_err_t err = esp_http_client_perform(client);
+    int status = esp_http_client_get_status_code(client);
+    esp_http_client_cleanup(client);
+    if (err == ESP_OK && status == 200 && s_turn.mp3_len > 0) {
+        s_turn.mp3_ended = true;
+        ESP_LOGI(TAG, "local TTS: %u bytes of MP3 for message %s", (unsigned)s_turn.mp3_len, m.id);
+        return true;
+    }
+    ESP_LOGW(TAG, "local TTS failed (err %s, HTTP %d, %u bytes); falling back",
+             esp_err_to_name(err), status, (unsigned)s_turn.mp3_len);
+    s_turn.mp3_len = 0;
+    return false;
+}
+
+/* {"text": "..."} for the local TTS service, escaped and capped so one
+ * utterance stays short. Caller frees with heap_caps_free. */
+static char *local_tts_json(const char *text)
+{
+    size_t cap = LOCAL_TTS_MAX_CHARS * 2 + 16;
+    char *json = (char *)psram_alloc(cap);
+    if (!json) {
+        return nullptr;
+    }
+    size_t n = 0;
+    n += snprintf(json + n, cap - n, "{\"text\":\"");
+    size_t chars = 0;
+    for (const char *p = text; *p && chars < LOCAL_TTS_MAX_CHARS && n + 3 < cap; p++) {
+        char c = *p;
+        if (c == '"' || c == '\\') {
+            json[n++] = '\\';
+            json[n++] = c;
+        } else if ((unsigned char)c < 0x20) {
+            json[n++] = ' ';
+        } else {
+            json[n++] = c;
+        }
+        chars++;
+    }
+    n += snprintf(json + n, cap - n, "\"}");
+    json[n] = '\0';
+    return json;
+}
+
+static bool local_tts_fetch(msg_t &m, int idx, const char *text)
+{
+    const char *url = local_tts_url();
+    if (!url || !url[0] || !text || !text[0]) {
+        return false;
+    }
+    char *json = local_tts_json(text);
+    if (!json) {
+        return false;
+    }
+
+    bool ok = local_tts_try(m, idx, url, json);
+    if (!ok) {
+        const char *fallback = local_tts_fallback_url();
+        if (fallback && fallback[0]) {
+            ok = local_tts_try(m, idx, fallback, json);
+        }
+    }
+    heap_caps_free(json);
+    return ok;
+}
+
+
+/* ---- device.speak: say a pushed text, waiting its turn ---- */
+
+/*
+ * The paired Muse can push a short text to be spoken outside a voice
+ * turn (device.speak). It is synthesized by the same local TTS service
+ * and in the same voice as a reply, on its own task, and it waits:
+ * while a turn is recording, waiting or speaking (or a realtime call
+ * is up), queued texts hold until the device is idle, so an
+ * announcement never talks over a conversation. A press during
+ * playback stops it, like a reply. The caption line shows the text
+ * while it is spoken (and, if synthesis fails, on its own).
+ */
+#define SPEAK_QUEUE_MAX 4
+#define SPEAK_WAIT_CAP_US (15 * 60 * 1000000LL)
+
+static QueueHandle_t s_speak_q;   /* char*, owned by the speak task once queued */
+static std::atomic<bool> s_speak_active{false};
+
+static bool speak_busy(void)
+{
+    if (s_turn.phase != P_IDLE) {
+        return true;
+    }
+#if CONFIG_MUSE_REALTIME_VOICE
+    if (muse_voice_call_busy()) {
+        return true;
+    }
+#endif
+    muse_mode_t mode = muse_state_mode(nullptr);
+    return mode == MUSE_MODE_LISTENING || mode == MUSE_MODE_THINKING ||
+           mode == MUSE_MODE_SPEAKING;
+}
+
+/* Waits until nothing else is using the voice. False past the cap. */
+static bool speak_wait_idle(void)
+{
+    int64_t deadline = now_us() + SPEAK_WAIT_CAP_US;
+    while (speak_busy()) {
+        if (now_us() > deadline) {
+            return false;
+        }
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    return true;
+}
+
+struct speak_fetch_t {
+    uint8_t *buf;
+    size_t len;
+};
+
+static esp_err_t speak_on_data(esp_http_client_event_t *evt)
+{
+    if (evt->event_id == HTTP_EVENT_ON_DATA) {
+        speak_fetch_t *f = static_cast<speak_fetch_t *>(evt->user_data);
+        size_t room = MP3_BUF - f->len;
+        size_t n = (size_t)evt->data_len < room ? (size_t)evt->data_len : room;
+        memcpy(f->buf + f->len, evt->data, n);
+        f->len += n;
+    }
+    return ESP_OK;
+}
+
+static bool speak_fetch_try(const char *url, const char *json, speak_fetch_t *f)
+{
+    f->len = 0;
+    esp_http_client_config_t cfg = {};
+    cfg.url = url;
+    cfg.method = HTTP_METHOD_POST;
+    cfg.timeout_ms = 120000;
+    cfg.buffer_size = 4096;
+    cfg.event_handler = speak_on_data;
+    cfg.user_data = f;
+    if (!strncmp(url, "https://", 8)) {
+        cfg.crt_bundle_attach = esp_crt_bundle_attach;
+    }
+    esp_http_client_handle_t client = esp_http_client_init(&cfg);
+    if (!client) {
+        return false;
+    }
+    esp_http_client_set_header(client, "Content-Type", "application/json");
+    const char *token = local_tts_token();
+    if (token && token[0]) {
+        esp_http_client_set_header(client, "X-Tts-Auth", token);
+    }
+    esp_http_client_set_post_field(client, json, (int)strlen(json));
+    esp_err_t err = esp_http_client_perform(client);
+    int status = esp_http_client_get_status_code(client);
+    esp_http_client_cleanup(client);
+    if (err == ESP_OK && status == 200 && f->len > 0) {
+        return true;
+    }
+    ESP_LOGW(TAG, "speak TTS failed (err %s, HTTP %d, %u bytes)",
+             esp_err_to_name(err), status, (unsigned)f->len);
+    f->len = 0;
+    return false;
+}
+
+/* Synthesizes text into buf (MP3_BUF); returns the MP3 length, or 0. */
+static size_t speak_fetch(const char *text, uint8_t *buf)
+{
+    char *json = local_tts_json(text);
+    if (!json) {
+        return 0;
+    }
+    speak_fetch_t f{ buf, 0 };
+    bool ok = speak_fetch_try(local_tts_url(), json, &f);
+    if (!ok) {
+        const char *fallback = local_tts_fallback_url();
+        if (fallback && fallback[0]) {
+            ok = speak_fetch_try(fallback, json, &f);
+        }
+    }
+    heap_caps_free(json);
+    return ok ? f.len : 0;
+}
+
+static void speak_caption(const char *text, size_t at, char *shown, size_t cap)
+{
+    char page[MUSE_CAPTION_MAX];
+    if (!muse_hatch_caption_at(text, at, page, sizeof(page))) {
+        strlcpy(page, text, sizeof(page));
+    }
+    if (strcmp(page, shown)) {
+        strlcpy(shown, page, cap);
+        muse_state_set_caption("%s", page);
+    }
+}
+
+/* No speech (synthesis failed): the caption alone, at reading pace. */
+static void speak_show_only(const char *text)
+{
+    char shown[MUSE_CAPTION_MAX] = "";
+    speak_caption(text, 0, shown, sizeof(shown));
+    size_t secs = strlen(text) / TEXT_CHARS_PER_S + 2;
+    if (secs > 20) {
+        secs = 20;
+    }
+    for (size_t i = 0; i < secs * 10; i++) {
+        if (muse_state_mode(nullptr) == MUSE_MODE_LISTENING) {
+            return;
+        }
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+}
+
+static void speak_play(const char *text, const uint8_t *mp3, size_t len,
+                       mp3dec_t *dec, int16_t *pcm, int16_t *pcm16)
+{
+    /* An announcement wakes the screen and the codecs, like a press. */
+    muse_state_set_asleep(false);
+    muse_state_poke();
+    muse_state_nudge();
+    for (int i = 0; i < 20 && muse_voice_resting(); i++) {
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    muse_state_set_mode(MUSE_MODE_SPEAKING);
+    char shown[MUSE_CAPTION_MAX] = "";
+    speak_caption(text, 0, shown, sizeof(shown));
+    mp3dec_init(dec);
+    resampler_t down{};
+    int rate = 0;
+    size_t off = 0, text_len = strlen(text);
+    uint32_t played = 0;
+    uint32_t est = (uint32_t)(text_len * MIC_RATE / SPEECH_CHARS_PER_S);
+    bool aborted = false;
+    while (off < len) {
+        if (muse_state_mode(nullptr) == MUSE_MODE_LISTENING) {
+            aborted = true;   /* a press: the conversation goes first */
+            break;
+        }
+        mp3dec_frame_info_t info;
+        int samples = mp3dec_decode_frame(dec, mp3 + off, len - off, pcm, &info);
+        if (!info.frame_bytes) {
+            break;
+        }
+        off += info.frame_bytes;
+        if (!samples) {
+            continue;
+        }
+        if (info.channels == 2) {
+            for (int k = 0; k < samples; k++) {
+                pcm[k] = (pcm[2 * k] + pcm[2 * k + 1]) / 2;
+            }
+        }
+        if (rate != info.hz) {
+            rate = info.hz;
+            resampler_init(&down, rate, MIC_RATE);
+        }
+        size_t n = resample(&down, pcm, samples, pcm16);
+        muse_state_set_level(muse_audio_level(pcm16, n));
+        if (muse_audio_write(pcm16, n) != ESP_OK) {
+            break;
+        }
+        played += (uint32_t)n;
+        size_t at = est ? (size_t)((uint64_t)played * text_len / est) : 0;
+        if (at >= text_len) {
+            at = text_len ? text_len - 1 : 0;
+        }
+        speak_caption(text, at, shown, sizeof(shown));
+    }
+    muse_state_set_level(0);
+    if (!aborted && muse_state_mode(nullptr) == MUSE_MODE_SPEAKING) {
+        muse_state_set_mode(MUSE_MODE_IDLE);
+    }
+    ESP_LOGI(TAG, "speak: %s (%u frames)",
+             aborted ? "stopped by a press" : "done", (unsigned)played);
+}
+
+static void speak_task(void *arg)
+{
+    (void)arg;
+    uint8_t *buf = static_cast<uint8_t *>(psram_alloc(MP3_BUF));
+    mp3dec_t *dec = static_cast<mp3dec_t *>(psram_alloc(sizeof(mp3dec_t)));
+    int16_t *pcm = static_cast<int16_t *>(
+        psram_alloc(MINIMP3_MAX_SAMPLES_PER_FRAME * sizeof(int16_t)));
+    int16_t *pcm16 = static_cast<int16_t *>(
+        psram_alloc((MINIMP3_MAX_SAMPLES_PER_FRAME + 8) * sizeof(int16_t)));
+    if (!buf || !dec || !pcm || !pcm16) {
+        ESP_LOGE(TAG, "speak task: no memory");
+        vTaskDelete(nullptr);
+        return;
+    }
+    for (;;) {
+        char *text = nullptr;
+        if (xQueueReceive(s_speak_q, &text, portMAX_DELAY) != pdTRUE || !text) {
+            continue;
+        }
+        s_speak_active = true;
+        if (!speak_wait_idle()) {
+            ESP_LOGW(TAG, "speak: dropped, the device stayed busy");
+        } else {
+            size_t len = speak_fetch(text, buf);
+            if (!speak_wait_idle()) {
+                ESP_LOGW(TAG, "speak: dropped, the device stayed busy");
+            } else if (len) {
+                speak_play(text, buf, len, dec, pcm, pcm16);
+            } else {
+                speak_show_only(text);
+            }
+        }
+        free(text);
+        s_speak_active = false;
+    }
+}
+
+extern "C" int muse_hatch_speak(const char *text)
+{
+    if (!text || !text[0]) {
+        return -2;
+    }
+    if (!s_speak_q || !local_tts_configured()) {
+        return -3;
+    }
+    /* The same cap as a reply's synthesis, cut on a UTF-8 boundary. */
+    size_t len = strlen(text);
+    if (len > LOCAL_TTS_MAX_CHARS) {
+        len = LOCAL_TTS_MAX_CHARS;
+        while (len && (text[len] & 0xC0) == 0x80) {
+            len--;
+        }
+    }
+    char *copy = static_cast<char *>(malloc(len + 1));
+    if (!copy) {
+        return -1;
+    }
+    memcpy(copy, text, len);
+    copy[len] = '\0';
+    int ahead = (int)uxQueueMessagesWaiting(s_speak_q) +
+                (s_speak_active.load() ? 1 : 0);
+    if (xQueueSend(s_speak_q, &copy, 0) != pdTRUE) {
+        free(copy);
+        return -1;
+    }
+    return ahead;
+}
+
 static void start_tts(void)
 {
     if (s_turn.tts_msg >= 0) {
@@ -2625,6 +3058,18 @@ static void start_tts(void)
         msg_t &m = s_turn.msgs[i];
         if (m.tts != TTS_QUEUED) {
             continue;
+        }
+        if (muse_settings_speaker_on()) {
+            /* Local TTS, when configured: speak the reply through the
+             * LAN TTS service. On any failure, fall through to the
+             * paced captions below. */
+            const char *reply_text = s_turn.texts ? s_turn.texts + i * TEXT_MAX : nullptr;
+            if (local_tts_configured() && reply_text && reply_text[0]
+                    && strcmp(m.id, "local-notice")   /* the device's own English timeout notice: captions only, never spoken */
+                    && local_tts_fetch(m, i, reply_text)) {
+                show_reply_start(m);
+                return;
+            }
         }
         /*
          * Replies are text, shown at reading pace: silence in place of speech
@@ -3510,6 +3955,19 @@ extern "C" void muse_hatch_start(void)
         for (auto &s : s_streams) {   /* only the task uses these */
             heap_caps_free(s.line);
             s.line = nullptr;
+        }
+    }
+    /* device.speak's queue and task; without them the command just
+     * reports not-configured, so a failure here is not fatal. */
+    s_speak_q = xQueueCreate(SPEAK_QUEUE_MAX, sizeof(char *));
+    if (!s_speak_q ||
+        xTaskCreatePinnedToCoreWithCaps(speak_task, "muse_speak", 24 * 1024, nullptr, 4,
+                                        nullptr, 0,
+                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+        ESP_LOGW(TAG, "speak task failed to start");
+        if (s_speak_q) {
+            vQueueDelete(s_speak_q);
+            s_speak_q = nullptr;
         }
     }
 }

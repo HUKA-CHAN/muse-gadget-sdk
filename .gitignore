@@ -24,3 +24,4 @@ muse-simulator.ppm
 # Local gadget provisioning and original-device flash backups.
 .sdk-token
 /backups/
+esp32/components/muse/fonts/muse_font_cjk_noto_16.c

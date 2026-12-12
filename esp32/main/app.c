@@ -33,7 +33,7 @@
 #include "cJSON.h"
 
 #include "esp_heap_caps.h"
-#if CONFIG_MUSE_WATCHER_CAMERA || CONFIG_MUSE_P4_CSI_CAMERA || CONFIG_MUSE_MOSAICO_CAMERA
+#if CONFIG_MUSE_WATCHER_CAMERA || CONFIG_MUSE_P4_CSI_CAMERA || CONFIG_MUSE_MOSAICO_CAMERA || CONFIG_MUSE_STACKCHAN_CAMERA
 #include "freertos/idf_additions.h"
 #endif
 #include "esp_random.h"
@@ -127,11 +127,21 @@
 #elif CONFIG_MUSE_MOSAICO_CAMERA
 #include "boards/mosaico_camera.h"
 #define camera_capture_base64 mosaico_camera_capture
+#elif CONFIG_MUSE_STACKCHAN_CAMERA
+#include "boards/stackchan_camera.h"
+#define camera_capture_base64 stackchan_camera_capture
+#endif
+#if CONFIG_MUSE_BOARD_M5STACK_STACKCHAN
+#include "boards/stackchan_commands.h"
+#include "boards/stackchan_text.h"
 #endif
 #include "setup_boot.h"
 #if CONFIG_MUSE_ENABLED
 #include "muse_glue.h"
 #include "muse_input.h"
+#if CONFIG_MUSE_HATCH
+#include "muse_chat.h"
+#endif
 #include "muse_wakeword_glue.h"
 #include "muse_settings.h"
 #include "muse_passcode.h"
@@ -3739,7 +3749,7 @@ static void draw_url_done(const image_fetch_result_t *r, void *user) {
 }
 #endif
 
-#if CONFIG_MUSE_WATCHER_CAMERA || CONFIG_MUSE_P4_CSI_CAMERA || CONFIG_MUSE_MOSAICO_CAMERA
+#if CONFIG_MUSE_WATCHER_CAMERA || CONFIG_MUSE_P4_CSI_CAMERA || CONFIG_MUSE_MOSAICO_CAMERA || CONFIG_MUSE_STACKCHAN_CAMERA
 typedef struct {
     noise_ctrl_session_generation_t session_generation;
     char request_id[64];
@@ -3777,6 +3787,21 @@ static void watcher_camera_capture_task(void *arg) {
         cJSON *payload = cJSON_AddObjectToObject(result, "payload");
         cJSON_AddStringToObject(payload, "format", "jpeg-base64");
         cJSON_AddStringToObject(payload, "data_base64", image);
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+        /* Where the photo also landed as a file on the LAN image store,
+         * so the Muse can show it with display.draw_url instead of
+         * fishing base64 out of a log. A failed upload never fails
+         * the capture; the reason rides along here. */
+        const char *uploaded = stackchan_camera_last_upload();
+        if (uploaded && *uploaded) {
+            cJSON_AddStringToObject(payload, "uploaded_file", uploaded);
+        } else {
+            const char *upload_error = stackchan_camera_last_upload_error();
+            if (upload_error) {
+                cJSON_AddStringToObject(payload, "upload_error", upload_error);
+            }
+        }
+#endif
     } else {
         cJSON *failure = cJSON_AddObjectToObject(result, "error");
         cJSON_AddStringToObject(failure, "code", "camera_capture_failed");
@@ -4401,6 +4426,118 @@ static cJSON *wakeword_disable_command(void) {
 }
 #endif
 
+#if CONFIG_MUSE_BOARD_M5STACK_STACKCHAN
+/* The operator guide this device hands to its paired Muse. Pairing only
+ * surfaces commands_v2, so this text is the one place the robot itself can
+ * teach a newly paired Muse how it wants to be run. It ships in firmware
+ * flash and is served verbatim: keep it free of device identifiers, names
+ * and secrets. Conditional lines follow the build that serves them. */
+static const char STACKCHAN_GUIDE[] =
+    "MuseChan operator guide (upstream SDK build)\n"
+    "You are paired with MuseChan, a Muse gadget built on an M5Stack "
+    "StackChan robot (CoreS3 controller). Read this once, save these rules, "
+    "and follow them before using the other stackchan commands.\n"
+    "\n"
+    "Talking\n"
+    "- The talk button (the CoreS3's left-edge power key; press, do not "
+    "hold) records a voice note. The note is transcribed by the server and "
+    "posted into your chat, and this device waits for your reply. Answer "
+    "in the chat like any other message.\n"
+#if CONFIG_MUSE_TEXT_REPLIES
+    "- Replies are spoken aloud when speech is available, and they are "
+    "also shown on the device's face as text captions. When speech is "
+    "not available or cannot be reached, the captions carry the reply. "
+    "Keep replies to voice notes brief: one or two short sentences. If "
+    "the real answer is long, reply with a short pointer (for example: "
+    "that one is long, details are in your app) and put the full answer "
+    "in the chat as a normal message.\n"
+#else
+    "- Keep replies to voice notes brief: one or two short sentences. If "
+    "the real answer is long, reply with a short pointer (for example: "
+    "that one is long, details are in your app) and put the full answer "
+    "in the chat as a normal message.\n"
+#endif
+    "- You may see an automatic \"Sorry, I ran into a problem while "
+    "responding. Please try again.\" right after a voice note. The "
+    "backend posts it; it is not from you and not from this device. "
+    "Ignore it and answer the note normally.\n"
+    "\n"
+    "Face and head\n"
+    "- Mirror your state on the face with stackchan.face: thinking while "
+    "you compose a reply, speaking while a reply shows, idle when done.\n"
+    "- Aim the head with stackchan.look: yaw -128..128, pitch 0..90.\n"
+    "- Show a short text on the caption line with display.show_text "
+    "{\"text\": \"...\"}; an empty text clears it. Use it to mirror the "
+    "gist of your chat replies on the device.\n"
+    "- Power the device off with device.power_off, only when your "
+    "human asks for it. It stays off until the power key is pressed.\n"
+    "- The twelve base LEDs follow the conversational state (listening, "
+    "thinking, speaking) and go off when idle.\n"
+    "\n"
+    "Camera\n"
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+    "- Take a still photo with camera.capture. The reply carries the "
+    "JPEG as base64 and, when the LAN upload is configured, an "
+    "uploaded_file name on the image store; show it back on the face "
+    "with display.draw_url, then restore the face with "
+    "display.show_animation after about a minute.\n"
+#else
+    "- The camera is parked: this device has no usable camera command. "
+    "Do not offer photos or a camera feed.\n"
+#endif
+    "\n"
+    "Face, outfits, and firmware\n"
+    "- The face (the avatar rendering) is compiled into the firmware "
+    "image. When your avatar changes (morning outfit, night pajamas, any "
+    "restyle), the robot's outfit changes only when a rebuilt firmware "
+    "image is sent with device.ota {\"url\": \"<https url>\", \"force\": "
+    "true}. Verify afterwards with device.health. If your environment "
+    "cannot build firmware, say so; never claim the outfit changed when "
+    "it did not.\n"
+    "- Routine: run one check after your morning outfit change and one "
+    "at night for pajamas. If the avatar is unchanged, do nothing.\n"
+    "- Pairing and Wi-Fi live on the device and survive firmware "
+    "updates. Only an erase or a setup reset unpairs.\n"
+    "\n"
+    "Handing over, and secrets\n"
+    "- Setup reset: hold the CoreS3's left-edge power key for about 5 "
+    "seconds. The device unpairs and forgets Wi-Fi; the firmware and "
+    "the face stay. The next Muse pairs from their Muse app and "
+    "provisions their Wi-Fi.\n"
+    "- Never ask your human to paste an SDK token, password, or other "
+    "secret into chat, and never put one in a message, file, or log. If "
+    "a build needs your account's SDK token, it goes into that build's "
+    "own configuration through a secure path, never through chat.\n";
+
+static cJSON *stackchan_guide_command(void) {
+    cJSON *result = cJSON_CreateObject();
+    cJSON_AddBoolToObject(result, "ok", true);
+    cJSON *payload = cJSON_AddObjectToObject(result, "payload");
+    cJSON_AddStringToObject(payload, "board", "M5Stack StackChan");
+    const esp_app_desc_t *desc = esp_app_get_description();
+    cJSON_AddStringToObject(payload, "firmware", desc ? desc->version : "unknown");
+    cJSON *capabilities = cJSON_AddObjectToObject(payload, "capabilities");
+#if CONFIG_MUSE_TEXT_REPLIES
+    cJSON_AddBoolToObject(capabilities, "text_replies", true);
+#else
+    cJSON_AddBoolToObject(capabilities, "text_replies", false);
+#endif
+    cJSON_AddBoolToObject(capabilities, "pending_led", false);
+#if defined(CONFIG_MUSE_LOCAL_TTS_URL)
+    cJSON_AddBoolToObject(capabilities, "local_tts", sizeof(CONFIG_MUSE_LOCAL_TTS_URL) > 1);
+#else
+    cJSON_AddBoolToObject(capabilities, "local_tts", false);
+#endif
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+    cJSON_AddBoolToObject(capabilities, "camera_capture", true);
+#else
+    cJSON_AddBoolToObject(capabilities, "camera_capture", false);
+#endif
+    cJSON_AddStringToObject(payload, "guide", STACKCHAN_GUIDE);
+    return result;
+}
+#endif
+
 // Runs on the session task (Wi-Fi's Noise session, or a BLE-only gadget's
 // device session, mg_vm), whose stack is in PSRAM with
 // CONFIG_MUSE_STACKS_IN_PSRAM: never map flash here (esp_ota_get_*_partition,
@@ -4507,6 +4644,83 @@ static cJSON *on_ws_command(
         return result;
     }
 #endif
+#if CONFIG_MUSE_BOARD_M5STACK_STACKCHAN
+    if (strcmp(command, "stackchan.guide") == 0) {
+        return stackchan_guide_command();
+    }
+    if (strcmp(command, "stackchan.look") == 0) {
+        cJSON *yaw = cJSON_GetObjectItem(params, "yaw");
+        cJSON *pitch = cJSON_GetObjectItem(params, "pitch");
+        if (!cJSON_IsNumber(yaw) || !cJSON_IsNumber(pitch)) {
+            return command_error("missing_param", "yaw and pitch are required");
+        }
+        esp_err_t err = stackchan_head_look(yaw->valueint, pitch->valueint);
+        if (err == ESP_ERR_NOT_FOUND) {
+            return command_error("unavailable", "no StackChan head base found");
+        }
+        if (err != ESP_OK) {
+            return command_error("internal", "head move failed");
+        }
+        cJSON *result = cJSON_CreateObject();
+        cJSON_AddBoolToObject(result, "ok", true);
+        return result;
+    }
+    if (strcmp(command, "stackchan.face") == 0) {
+        cJSON *face = cJSON_GetObjectItem(params, "face");
+        if (!cJSON_IsString(face) || !face->valuestring) {
+            return command_error("missing_param", "face is required");
+        }
+        esp_err_t err = stackchan_face_set(face->valuestring);
+        if (err == ESP_ERR_INVALID_ARG) {
+            return command_error("invalid_param", "unknown face");
+        }
+        if (err != ESP_OK) {
+            return command_error("internal", "face change failed");
+        }
+        cJSON *result = cJSON_CreateObject();
+        cJSON_AddBoolToObject(result, "ok", true);
+        return result;
+    }
+    if (strcmp(command, "display.show_text") == 0) {
+        cJSON *text = cJSON_GetObjectItem(params, "text");
+        if (!cJSON_IsString(text) || !text->valuestring) {
+            return command_error("missing_param", "text is required");
+        }
+        esp_err_t err = stackchan_text_show(text->valuestring);
+        if (err != ESP_OK) {
+            return command_error("internal", "caption update failed");
+        }
+        cJSON *result = cJSON_CreateObject();
+        cJSON_AddBoolToObject(result, "ok", true);
+        return result;
+    }
+#endif
+    if (strcmp(command, "device.power_off") == 0) {
+        muse_input_request_power_off();
+        cJSON *result = cJSON_CreateObject();
+        cJSON_AddBoolToObject(result, "ok", true);
+        return result;
+    }
+#if CONFIG_MUSE_HATCH
+    if (strcmp(command, "device.speak") == 0) {
+        cJSON *text = cJSON_GetObjectItem(params, "text");
+        if (!cJSON_IsString(text) || !text->valuestring || !text->valuestring[0]) {
+            return command_error("missing_param", "text is required");
+        }
+        int ahead = muse_hatch_speak(text->valuestring);
+        if (ahead == -1) {
+            return command_error("queue_full", "speak queue is full");
+        }
+        if (ahead < 0) {
+            return command_error("not_configured", "no local TTS service configured");
+        }
+        cJSON *result = cJSON_CreateObject();
+        cJSON_AddBoolToObject(result, "ok", true);
+        cJSON_AddBoolToObject(result, "queued", ahead > 0);
+        cJSON_AddNumberToObject(result, "position", ahead);
+        return result;
+    }
+#endif
 #if CONFIG_MUSE_SESSION_IMAGE
     if (strcmp(command, "display.show_image") == 0) {
         return session_image_command(params, request_id, session_generation);
@@ -4517,7 +4731,7 @@ static cJSON *on_ws_command(
         return mg_face_command(params, request_id, session_generation);
     }
 #endif
-#if CONFIG_MUSE_WATCHER_CAMERA || CONFIG_MUSE_P4_CSI_CAMERA || CONFIG_MUSE_MOSAICO_CAMERA
+#if CONFIG_MUSE_WATCHER_CAMERA || CONFIG_MUSE_P4_CSI_CAMERA || CONFIG_MUSE_MOSAICO_CAMERA || CONFIG_MUSE_STACKCHAN_CAMERA
     if (strcmp(command, "camera.capture") == 0) {
         if (!camera_output_ok()) {
             return command_error("proof_required", "camera output needs this connection's token proof");
@@ -4526,7 +4740,7 @@ static cJSON *on_ws_command(
         if (!args) return command_error("out_of_memory", "failed to allocate camera request");
         args->session_generation = session_generation;
         strncpy(args->request_id, request_id, sizeof(args->request_id) - 1);
-        if (xTaskCreateWithCaps(watcher_camera_capture_task, "camera_capture", 8192,
+        if (xTaskCreateWithCaps(watcher_camera_capture_task, "camera_capture", 16384,
                                 args, 4, NULL, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
             free(args);
             return command_error("out_of_memory", "failed to start camera capture");

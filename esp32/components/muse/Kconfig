@@ -562,6 +562,62 @@ menu "Muse"
             rarer characters and Korean show as boxes. Takes about 910 KB of
             flash, against about 1.2 MB.
 
+    config MUSE_LOCAL_TTS_URL
+        string "Local TTS endpoint URL (returns MP3 for posted reply text)"
+        depends on MUSE_HATCH
+        default ""
+        help
+            When set, replies are spoken by POSTing their text as JSON
+            to this endpoint, which must return MP3 audio. The returned
+            MP3 is played through the normal reply playback path. Leave
+            empty to keep the current behavior (captions paced with
+            silence). This is a LAN service URL; it carries no secrets.
+
+    config MUSE_LOCAL_TTS_FALLBACK_URL
+        string "Local TTS fallback endpoint URL (tried when the primary fails)"
+        depends on MUSE_HATCH
+        default ""
+        help
+            When set, this endpoint is tried once if the local TTS
+            endpoint above fails, for example a public HTTPS address
+            used when the gadget is off the home LAN. Leave empty to
+            keep the current behavior.
+
+    config MUSE_LOCAL_TTS_TOKEN
+        string "Local TTS auth token (sent as the X-Tts-Auth header)"
+        depends on MUSE_HATCH
+        default ""
+        help
+            When set, the value is sent to the local TTS endpoints as
+            the X-Tts-Auth header so a public endpoint can reject
+            strangers. Leave empty to keep the current behavior. Keep
+            real tokens in the per-build sdkconfig only; never commit
+            one here.
+
+    config MUSE_STACKCHAN_CAMERA
+        bool "Muse camera capture on StackChan (CoreS3 GC0308)"
+        depends on MUSE_BOARD_M5STACK_STACKCHAN && SPIRAM
+        default n
+        help
+            Enable the camera.capture Muse command on StackChan, using the
+            CoreS3's built-in GC0308 camera. The paired Muse can ask for
+            one still JPEG at a time. Camera buffers live in PSRAM and the
+            sensor is only initialised on the first capture. Leave disabled
+            to build without camera support. Ported from the MuseChan fork.
+
+    config MUSE_PHOTO_UPLOAD_URL
+        string "Photo upload endpoint URL (POSTed the captured JPEG)"
+        depends on MUSE_HATCH
+        default ""
+        help
+            When set, a photo taken with camera.capture is also POSTed
+            as a raw JPEG to this endpoint, with the file name in the
+            X-Filename header, so it lands as a file on a LAN image
+            store instead of only as base64 in the command reply.
+            Leave empty to disable the upload. This is a LAN service
+            URL; it carries no secrets. Keep your own address in the
+            per-build sdkconfig only; never commit one here.
+
     config MUSE_LATIN_FONT
         bool "Show Vietnamese and other accented letters in captions"
         depends on MUSE_ENABLED && !MUSE_UI_FREEINK
