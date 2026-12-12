@@ -864,9 +864,54 @@ static void stackchan_camera_power(void)
 }
 #endif
 
+/* The base LEDs run on the 5 V bus rail: AW9523 P1_7 (BOOST_EN, the
+ * SY7088 boost) and P0_1 (BUS_OUT_EN) must both be on, as in M5Unified
+ * and the old MuseChan fork. The espressif BSP never touches either
+ * pin, so without this the PY32 LED engine runs but the LEDs stay
+ * dark (the servos have their own VM_EN rail and keep working). */
+static void base_5v_enable(i2c_master_bus_handle_t bus)
+{
+    const i2c_device_config_t cfg = {
+        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
+        .device_address = 0x58, /* AW9523B */
+        .scl_speed_hz = 100000,
+    };
+    i2c_master_dev_handle_t dev = NULL;
+    if (i2c_master_bus_add_device(bus, &cfg, &dev) != ESP_OK) {
+        ESP_LOGW(TAG, "AW9523 add device failed; base 5V rail not enabled");
+        return;
+    }
+    /* CFG regs: 0 = output. OUT regs: latch. Read-modify-write so the
+     * BSP's LCD/touch/camera/speaker pins are left alone. */
+    const struct { uint8_t reg, mask; bool set; } ops[] = {
+        { 0x05, 0x80, false }, /* CFG_P1: BOOST_EN output */
+        { 0x04, 0x02, false }, /* CFG_P0: BUS_OUT_EN output */
+        { 0x03, 0x80, true },  /* OUT_P1: BOOST_EN on */
+        { 0x02, 0x02, true },  /* OUT_P0: BUS_OUT_EN on */
+    };
+    for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) {
+        uint8_t v = 0;
+        if (i2c_master_transmit_receive(dev, &ops[i].reg, 1, &v, 1, 50) != ESP_OK) {
+            ESP_LOGW(TAG, "AW9523 read 0x%02X failed", ops[i].reg);
+            continue;
+        }
+        uint8_t want = ops[i].set ? (uint8_t)(v | ops[i].mask)
+                                  : (uint8_t)(v & ~ops[i].mask);
+        if (want != v) {
+            const uint8_t buf[2] = { ops[i].reg, want };
+            if (i2c_master_transmit(dev, buf, sizeof(buf), 50) != ESP_OK) {
+                ESP_LOGW(TAG, "AW9523 write 0x%02X failed", ops[i].reg);
+            }
+        }
+    }
+    i2c_master_bus_rm_device(dev);
+    ESP_LOGI(TAG, "base 5V rail enabled (BOOST_EN + BUS_OUT_EN)");
+}
+
 static esp_err_t init(void)
 {
     ESP_RETURN_ON_ERROR(bsp_i2c_init(), TAG, "i2c init");
+    base_5v_enable(bsp_i2c_get_handle());
 
     /* Initialize AXP2101 PMU first for power sensing and power key */
     esp_err_t err = muse_pmu_init(bsp_i2c_get_handle(), true);
