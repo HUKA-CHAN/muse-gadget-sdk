@@ -4404,7 +4404,7 @@ static cJSON *wakeword_disable_command(void) {
 }
 #endif
 
-/* device.ota: hand the URL to the shared updater (app_start_remote_ota,
+/* firmware.update: hand the URL to the shared updater (app_start_remote_ota,
  * ota.c). The status callback reports exactly once -- possibly inline,
  * before app_start_remote_ota returns (a refused URL, a disabled or
  * policy-refused build) -- so it always answers through
@@ -4582,14 +4582,24 @@ static cJSON *on_ws_command(
         cJSON_AddBoolToObject(result, "ok", true);
         return result;
     }
-    if (strcmp(command, "device.ota") == 0) {
+    if (strcmp(command, "firmware.update") == 0) {
         cJSON *url = cJSON_GetObjectItem(params, "url");
         if (!cJSON_IsString(url) || !url->valuestring || !url->valuestring[0]) {
             return command_error("missing_param", "url is required");
         }
         cJSON *force = cJSON_GetObjectItem(params, "force");
-        if (force && !cJSON_IsBool(force)) {
-            return command_error("invalid_params", "force must be a boolean");
+        bool force_value = false;
+        if (force) {
+            if (cJSON_IsBool(force)) {
+                force_value = cJSON_IsTrue(force);
+            } else if (cJSON_IsNumber(force)
+                       && (force->valueint == 0 || force->valueint == 1)
+                       && force->valuedouble == force->valueint) {
+                force_value = force->valueint == 1;
+            } else {
+                return command_error("invalid_params",
+                                     "force must be integer 0 or 1");
+            }
         }
         device_ota_ctx_t *ctx = calloc(1, sizeof(*ctx));
         if (!ctx) return command_error("out_of_memory", "failed to allocate");
@@ -4598,7 +4608,7 @@ static cJSON *on_ws_command(
         /* The updater copies the URL before returning; the callback owns
          * ctx from here and may already have run (and freed it) by the
          * time this returns, so ctx is not touched again. */
-        if (!app_start_remote_ota(url->valuestring, cJSON_IsTrue(force),
+        if (!app_start_remote_ota(url->valuestring, force_value,
                                   device_ota_done, ctx)) {
             free(ctx);
             return command_error("busy",

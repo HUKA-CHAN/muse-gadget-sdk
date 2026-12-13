@@ -15,6 +15,10 @@
  */
 
 #include "ble_commands.h"
+
+// Local build identifier, reported by device.health as build_id so the
+// running image can be told apart from earlier builds with the same version.
+#define MUSE_BUILD_ID "fwupdate-20261213"
 #include "noise_control.h"
 #if CONFIG_MUSE_WASM_APPS
 #include "muse_apps.h"
@@ -2072,6 +2076,15 @@ extern "C" const char muse_device_guide_md[];
     return param;
 }
 
+[[maybe_unused]] static cJSON *integer_param_desc(const char *description) {
+    cJSON *param = cJSON_CreateObject();
+    cJSON_AddStringToObject(param, "type", "integer");
+    if (description) {
+        cJSON_AddStringToObject(param, "description", description);
+    }
+    return param;
+}
+
 #if CONFIG_MUSE_BOARD_WXM_WG1200
 static cJSON *int_param(const char *description) {
     cJSON *param = cJSON_CreateObject();
@@ -2214,15 +2227,18 @@ static char *build_register_json(void) {
                               string_param("https:// firmware image URL."));
         cJSON *ota_optional = cJSON_CreateObject();
         cJSON_AddItemToObject(ota_optional, "force",
-                              boolean_param("Reinstall same/older version."));
-        add_command(commands, "device.ota",
+                              integer_param_desc("1 to reinstall same/older version, 0 otherwise."));
+        // Not "device.ota": that name is reserved for the BLE Link action
+        // (ble_server.c), and a command registered under it does not surface
+        // in the command list. The BLE action itself is unchanged.
+        add_command(commands, "firmware.update",
                     "Download signed firmware from url, install and reboot. "
                     "Only when the human asks; verify with device.health "
                     "after it reconnects.",
                     ota_required, ota_optional);
         // The download alone may take up to 10 minutes (ota.c).
         cJSON_AddNumberToObject(
-            cJSON_GetObjectItem(commands, "device.ota"), "timeout_ms", 660000);
+            cJSON_GetObjectItem(commands, "firmware.update"), "timeout_ms", 660000);
     }
 #if CONFIG_MUSE_HATCH
     {
@@ -2796,6 +2812,7 @@ extern "C" cJSON *noise_ctrl_device_health_json(bool for_bug_report) {
     const esp_app_desc_t *desc = esp_app_get_description();
     cJSON_AddStringToObject(health, "version",
                             desc ? desc->version : "unknown");
+    cJSON_AddStringToObject(health, "build_id", MUSE_BUILD_ID);
     return health;
 }
 
