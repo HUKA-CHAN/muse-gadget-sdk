@@ -4493,7 +4493,8 @@ static const char STACKCHAN_GUIDE[] =
     "image. When your avatar changes (morning outfit, night pajamas, any "
     "restyle), the robot's outfit changes only when a rebuilt firmware "
     "image is sent with device.ota {\"url\": \"<https url>\", \"force\": "
-    "true}. Verify afterwards with device.health. If your environment "
+    "true}, only when your human asks for the update. Verify afterwards "
+    "with device.health once it reconnects. If your environment "
     "cannot build firmware, say so; never claim the outfit changed when "
     "it did not.\n"
     "- Routine: run one check after your morning outfit change and one "
@@ -4539,6 +4540,64 @@ static cJSON *stackchan_guide_command(void) {
     return result;
 }
 #endif
+
+/* device.ota: hand the URL to the shared updater (app_start_remote_ota,
+ * ota.c). The status callback reports exactly once -- possibly inline,
+ * before app_start_remote_ota returns (a refused URL, a disabled or
+ * policy-refused build) -- so it always answers through
+ * noise_ctrl_send_command_result and frees the context, and the handler
+ * returns _async without touching the context again. On APPLIED the OTA
+ * task waits 750 ms after the callback before rebooting, and on
+ * RESTARTING the restart is likewise delayed, so the queued result gets
+ * out first; the caller verifies the new image with device.health once
+ * the device reconnects. */
+typedef struct {
+    noise_ctrl_session_generation_t session_generation;
+    char request_id[64];
+} device_ota_ctx_t;
+
+static const char *device_ota_result_name(ota_result_t result) {
+    switch (result) {
+        case OTA_RESULT_APPLIED: return "applied";
+        case OTA_RESULT_SKIPPED: return "skipped";
+        case OTA_RESULT_FAILED: return "failed";
+        case OTA_RESULT_UNSUPPORTED: return "unsupported";
+        case OTA_RESULT_REFUSED: return "refused";
+        case OTA_RESULT_RESTARTING: return "restarting";
+        default: return "unknown";
+    }
+}
+
+static void device_ota_done(const ota_event_t *ev, void *user) {
+    device_ota_ctx_t *ctx = user;
+    bool ok = ev->result == OTA_RESULT_APPLIED
+              || ev->result == OTA_RESULT_RESTARTING;
+    cJSON *result = cJSON_CreateObject();
+    cJSON_AddBoolToObject(result, "ok", ok);
+    cJSON *payload = cJSON_AddObjectToObject(result, "payload");
+    cJSON_AddStringToObject(payload, "result",
+                            device_ota_result_name(ev->result));
+    if (ev->detail) {
+        cJSON_AddStringToObject(payload, "detail", ev->detail);
+    }
+    if (ev->new_version) {
+        cJSON_AddStringToObject(payload, "new_version", ev->new_version);
+    }
+    if (ev->running_version) {
+        cJSON_AddStringToObject(payload, "running_version",
+                                ev->running_version);
+    }
+    if (!ok) {
+        cJSON *error = cJSON_AddObjectToObject(result, "error");
+        cJSON_AddStringToObject(error, "code", "ota_not_applied");
+        cJSON_AddStringToObject(error, "message",
+                                ev->detail ? ev->detail
+                                           : "OTA was not applied");
+    }
+    noise_ctrl_send_command_result(ctx->session_generation,
+                                   ctx->request_id, result);
+    free(ctx);
+}
 
 // Runs on the session task (Wi-Fi's Noise session, or a BLE-only gadget's
 // device session, mg_vm), whose stack is in PSRAM with
@@ -4710,6 +4769,32 @@ static cJSON *on_ws_command(
         cJSON *result = cJSON_CreateObject();
         cJSON_AddBoolToObject(result, "ok", true);
         return result;
+    }
+    if (strcmp(command, "device.ota") == 0) {
+        cJSON *url = cJSON_GetObjectItem(params, "url");
+        if (!cJSON_IsString(url) || !url->valuestring || !url->valuestring[0]) {
+            return command_error("missing_param", "url is required");
+        }
+        cJSON *force = cJSON_GetObjectItem(params, "force");
+        if (force && !cJSON_IsBool(force)) {
+            return command_error("invalid_params", "force must be a boolean");
+        }
+        device_ota_ctx_t *ctx = calloc(1, sizeof(*ctx));
+        if (!ctx) return command_error("out_of_memory", "failed to allocate");
+        ctx->session_generation = session_generation;
+        strncpy(ctx->request_id, request_id, sizeof(ctx->request_id) - 1);
+        /* The updater copies the URL before returning; the callback owns
+         * ctx from here and may already have run (and freed it) by the
+         * time this returns, so ctx is not touched again. */
+        if (!app_start_remote_ota(url->valuestring, cJSON_IsTrue(force),
+                                  device_ota_done, ctx)) {
+            free(ctx);
+            return command_error("busy",
+                                 "another setup operation is active");
+        }
+        cJSON *async = cJSON_CreateObject();
+        cJSON_AddBoolToObject(async, "_async", true);
+        return async;
     }
 #if CONFIG_MUSE_HATCH
     if (strcmp(command, "device.speak") == 0) {
