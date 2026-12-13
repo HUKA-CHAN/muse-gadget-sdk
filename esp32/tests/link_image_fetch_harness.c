@@ -672,7 +672,7 @@ static void test_a_url_that_isnt_https_is_refused(void) {
         g_done = false;
         CHECK(!image_fetch_start(urls[i], 0, on_done, NULL, &code, &message), "%s was fetched", urls[i]);
         CHECK(strcmp(code, "invalid_params") == 0, "%s: code %s", urls[i], code);
-        CHECK(strcmp(message, "url must be https://") == 0, "%s: message %s", urls[i], message);
+        CHECK(strcmp(message, "url must be https:// (or http:// to a private LAN address)") == 0, "%s: message %s", urls[i], message);
         CHECK(!g_done && g_opens == 0 && !g_alloc_calls, "%s: nothing may start", urls[i]);
     }
     add_response((response_t){.status = 200, .body_len = ROW_BYTES});

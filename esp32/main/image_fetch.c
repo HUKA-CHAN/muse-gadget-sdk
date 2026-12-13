@@ -844,10 +844,16 @@ static bool url_allowed(const char *url) {
 // must stay on https (no downgrade redirect to LAN http); one that started
 // on LAN http may stay there or move to https.
 static bool still_https(fetch_t *f) {
-    char url[512];
-    if (esp_http_client_get_url(f->http, url, sizeof(url)) != ESP_OK) return false;
-    if (f->started_https) return strncasecmp(url, "https://", 8) == 0;
-    return url_allowed(url);
+    // Heap, not stack: the fetch task's 8 KB stack also carries the HTTP
+    // client and JPEG decoder, and a 512-byte URL buffer on it overflowed
+    // the task (panic on draw_url to the LAN image store).
+    char *url = malloc(512);
+    if (!url) return false;
+    bool ok = esp_http_client_get_url(f->http, url, 512) == ESP_OK
+        && (f->started_https ? strncasecmp(url, "https://", 8) == 0
+                             : url_allowed(url));
+    free(url);
+    return ok;
 }
 
 #if defined(CONFIG_MUSE_PHOTO_UPLOAD_URL) && defined(CONFIG_MUSE_PHOTO_UPLOAD_TOKEN)
@@ -857,16 +863,19 @@ static bool still_https(fetch_t *f) {
 // goes to any other LAN host a URL might name.
 static void set_store_auth(fetch_t *f) {
     if (!CONFIG_MUSE_PHOTO_UPLOAD_TOKEN[0] || !CONFIG_MUSE_PHOTO_UPLOAD_URL[0]) return;
-    char url[512];
-    if (esp_http_client_get_url(f->http, url, sizeof(url)) != ESP_OK) return;
-    size_t host_len, store_len;
-    unsigned port, store_port;
-    const char *h = http_authority(url, &host_len, &port);
-    const char *store = http_authority(CONFIG_MUSE_PHOTO_UPLOAD_URL, &store_len, &store_port);
-    if (h && store && host_len == store_len && port == store_port
-        && memcmp(h, store, host_len) == 0) {
-        esp_http_client_set_header(f->http, "X-Photo-Auth", CONFIG_MUSE_PHOTO_UPLOAD_TOKEN);
+    char *url = malloc(512);  // heap: see still_https()
+    if (!url) return;
+    if (esp_http_client_get_url(f->http, url, 512) == ESP_OK) {
+        size_t host_len, store_len;
+        unsigned port, store_port;
+        const char *h = http_authority(url, &host_len, &port);
+        const char *store = http_authority(CONFIG_MUSE_PHOTO_UPLOAD_URL, &store_len, &store_port);
+        if (h && store && host_len == store_len && port == store_port
+            && memcmp(h, store, host_len) == 0) {
+            esp_http_client_set_header(f->http, "X-Photo-Auth", CONFIG_MUSE_PHOTO_UPLOAD_TOKEN);
+        }
     }
+    free(url);
 }
 #else
 static void set_store_auth(fetch_t *f) { (void)f; }
@@ -876,10 +885,14 @@ static esp_err_t open_following_redirects(fetch_t *f, int *status) {
     for (int i = 0;; i++) {
         if (!within_deadline(f)) return ESP_ERR_TIMEOUT;
         set_store_auth(f);
+        ESP_LOGI(TAG, "image fetch stage: open, stack %u free",
+                 (unsigned)uxTaskGetStackHighWaterMark(NULL));
         esp_err_t err = esp_http_client_open(f->http, 0);
         if (err != ESP_OK) return err;
         esp_http_client_fetch_headers(f->http);
         *status = esp_http_client_get_status_code(f->http);
+        ESP_LOGI(TAG, "image fetch stage: status %d, stack %u free", *status,
+                 (unsigned)uxTaskGetStackHighWaterMark(NULL));
         bool redirect = *status == 301 || *status == 302 || *status == 303
                      || *status == 307 || *status == 308;
         if (!redirect || i == FETCH_MAX_REDIRECTS) return ESP_OK;

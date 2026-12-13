@@ -72,6 +72,60 @@ static void stackchan_meow_play(void)
     }
 }
 
+/* Boot beep (owner request): the NEC PC-98 "pipo" -- 2 kHz then 1 kHz,
+ * 120 ms each, square-ish. Started from the board init, but the codecs
+ * only open later (muse_voice_start), so the task retries until the
+ * audio path accepts samples, and gives up rather than beep over speech
+ * or a meow if the owner starts talking first. */
+static esp_err_t beep_note(int freq_hz, int ms)
+{
+    int16_t buf[MUSE_AUDIO_CHUNK];
+    int frames = MUSE_AUDIO_RATE * ms / 1000;
+    int period = MUSE_AUDIO_RATE / freq_hz;
+    for (int done = 0; done < frames;) {
+        int n = frames - done < MUSE_AUDIO_CHUNK ? frames - done : MUSE_AUDIO_CHUNK;
+        for (int i = 0; i < n; i++) {
+            int at = done + i;
+            int16_t v = (at % period) < period / 2 ? 6000 : -6000;
+            /* 2 ms ramps at both ends, so it beeps instead of clicking. */
+            int ramp = MUSE_AUDIO_RATE * 2 / 1000;
+            if (at < ramp) v = (int16_t)(v * at / ramp);
+            if (frames - at < ramp) v = (int16_t)(v * (frames - at) / ramp);
+            buf[i] = v;
+        }
+        esp_err_t err = muse_audio_write(buf, (size_t)n);
+        if (err != ESP_OK) return err;
+        done += n;
+    }
+    return ESP_OK;
+}
+
+static void boot_beep_task(void *arg)
+{
+    (void)arg;
+    for (int attempt = 0; attempt < 30; attempt++) {
+        vTaskDelay(pdMS_TO_TICKS(500));
+        if (muse_hatch_speak_playing() || muse_state_mode(NULL) == MUSE_MODE_SPEAKING) {
+            break;  /* never beep over speech */
+        }
+        if (beep_note(2000, 120) == ESP_OK) {
+            (void)beep_note(1000, 120);
+            muse_audio_write_end();
+            ESP_LOGI(TAG, "boot beep (pipo) played");
+            break;
+        }
+        /* Audio not open yet: wait and try again. */
+    }
+    vTaskDelete(NULL);
+}
+
+void stackchan_boot_beep_start(void)
+{
+    if (xTaskCreate(boot_beep_task, "boot_beep", 4096, NULL, 5, NULL) != pdPASS) {
+        ESP_LOGW(TAG, "boot beep task failed to start");
+    }
+}
+
 esp_err_t stackchan_face_set(const char *face)
 {
     if (!face) {

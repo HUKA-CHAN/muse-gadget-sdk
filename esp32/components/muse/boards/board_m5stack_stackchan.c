@@ -951,6 +951,9 @@ static esp_err_t init(void)
     /* Head-pat reaction (Si12T touch -> happy face + meow, no head motion) */
     (void)stackchan_pet_start(bsp_i2c_get_handle());
 
+    /* Boot beep: PC-98 style "pipo" once audio opens (owner request) */
+    stackchan_boot_beep_start();
+
 #if CONFIG_MUSE_STACKCHAN_CAMERA
     /* GC0308 camera: release its reset (AW9523 P1_0) and power the rail
      * (AXP2101 ALDO3 3.3 V) through the BSP, then register the backend.

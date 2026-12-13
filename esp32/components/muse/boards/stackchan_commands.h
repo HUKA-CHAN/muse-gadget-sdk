@@ -27,6 +27,9 @@ extern "C" {
  * stackchan.look (head aim, held briefly over the board's own motion),
  * and display.show_text (stackchan_text.h). */
 esp_err_t stackchan_face_set(const char *face);
+/* Boot beep (owner request): PC-98 style "pipo" (2 kHz then 1 kHz) once
+ * the audio path is open; skipped if speech starts first. */
+void stackchan_boot_beep_start(void);
 esp_err_t stackchan_head_look(int yaw_deg, int pitch_deg);
 /* Short happy head wiggle (owner request): triggered by the happy face,
  * which covers both stackchan.face happy and head pats. No-op while a
