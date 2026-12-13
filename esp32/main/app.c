@@ -4433,7 +4433,7 @@ static cJSON *wakeword_disable_command(void) {
  * flash and is served verbatim: keep it free of device identifiers, names
  * and secrets. Conditional lines follow the build that serves them. */
 static const char STACKCHAN_GUIDE[] =
-    "MuseChan operator guide (upstream SDK build)\n"
+    "MuseChan operator guide (upstream SDK build, fwupdate-20261213)\n"
     "You are paired with MuseChan, a Muse gadget built on an M5Stack "
     "StackChan robot (CoreS3 controller). Read this once, save these rules, "
     "and follow them before using the other stackchan commands.\n"
@@ -4492,8 +4492,9 @@ static const char STACKCHAN_GUIDE[] =
     "- The face (the avatar rendering) is compiled into the firmware "
     "image. When your avatar changes (morning outfit, night pajamas, any "
     "restyle), the robot's outfit changes only when a rebuilt firmware "
-    "image is sent with device.ota {\"url\": \"<https url>\", \"force\": "
-    "true}, only when your human asks for the update. Verify afterwards "
+    "image is sent with firmware.update {\"url\": \"<https url>\", "
+    "\"force\": 1}, only when your human asks for the update. Verify "
+    "afterwards "
     "with device.health once it reconnects. If your environment "
     "cannot build firmware, say so; never claim the outfit changed when "
     "it did not.\n"
@@ -4541,7 +4542,7 @@ static cJSON *stackchan_guide_command(void) {
 }
 #endif
 
-/* device.ota: hand the URL to the shared updater (app_start_remote_ota,
+/* firmware.update: hand the URL to the shared updater (app_start_remote_ota,
  * ota.c). The status callback reports exactly once -- possibly inline,
  * before app_start_remote_ota returns (a refused URL, a disabled or
  * policy-refused build) -- so it always answers through
@@ -4770,14 +4771,24 @@ static cJSON *on_ws_command(
         cJSON_AddBoolToObject(result, "ok", true);
         return result;
     }
-    if (strcmp(command, "device.ota") == 0) {
+    if (strcmp(command, "firmware.update") == 0) {
         cJSON *url = cJSON_GetObjectItem(params, "url");
         if (!cJSON_IsString(url) || !url->valuestring || !url->valuestring[0]) {
             return command_error("missing_param", "url is required");
         }
         cJSON *force = cJSON_GetObjectItem(params, "force");
-        if (force && !cJSON_IsBool(force)) {
-            return command_error("invalid_params", "force must be a boolean");
+        bool force_value = false;
+        if (force) {
+            if (cJSON_IsBool(force)) {
+                force_value = cJSON_IsTrue(force);
+            } else if (cJSON_IsNumber(force)
+                       && (force->valueint == 0 || force->valueint == 1)
+                       && force->valuedouble == force->valueint) {
+                force_value = force->valueint == 1;
+            } else {
+                return command_error("invalid_params",
+                                     "force must be integer 0 or 1");
+            }
         }
         device_ota_ctx_t *ctx = calloc(1, sizeof(*ctx));
         if (!ctx) return command_error("out_of_memory", "failed to allocate");
@@ -4786,7 +4797,7 @@ static cJSON *on_ws_command(
         /* The updater copies the URL before returning; the callback owns
          * ctx from here and may already have run (and freed it) by the
          * time this returns, so ctx is not touched again. */
-        if (!app_start_remote_ota(url->valuestring, cJSON_IsTrue(force),
+        if (!app_start_remote_ota(url->valuestring, force_value,
                                   device_ota_done, ctx)) {
             free(ctx);
             return command_error("busy",
