@@ -2063,6 +2063,15 @@ extern "C" const char muse_device_guide_md[];
     return param;
 }
 
+[[maybe_unused]] static cJSON *boolean_param(const char *description) {
+    cJSON *param = cJSON_CreateObject();
+    cJSON_AddStringToObject(param, "type", "boolean");
+    if (description) {
+        cJSON_AddStringToObject(param, "description", description);
+    }
+    return param;
+}
+
 #if CONFIG_MUSE_BOARD_WXM_WG1200
 static cJSON *int_param(const char *description) {
     cJSON *param = cJSON_CreateObject();
@@ -2199,6 +2208,22 @@ static char *build_register_json(void) {
                 "Restart the device. It reboots and reconnects on its own. "
                 "Only use it when the human asks for it.",
                 nullptr, nullptr);
+    {
+        cJSON *ota_required = cJSON_CreateObject();
+        cJSON_AddItemToObject(ota_required, "url",
+                              string_param("https:// firmware image URL."));
+        cJSON *ota_optional = cJSON_CreateObject();
+        cJSON_AddItemToObject(ota_optional, "force",
+                              boolean_param("Reinstall same/older version."));
+        add_command(commands, "device.ota",
+                    "Download signed firmware from url, install and reboot. "
+                    "Only when the human asks; verify with device.health "
+                    "after it reconnects.",
+                    ota_required, ota_optional);
+        // The download alone may take up to 10 minutes (ota.c).
+        cJSON_AddNumberToObject(
+            cJSON_GetObjectItem(commands, "device.ota"), "timeout_ms", 660000);
+    }
 #if CONFIG_MUSE_HATCH
     {
         cJSON *speak_required = cJSON_CreateObject();
