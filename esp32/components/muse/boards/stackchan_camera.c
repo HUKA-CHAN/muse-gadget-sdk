@@ -72,8 +72,9 @@ bool stackchan_camera_capture(char **jpeg_base64, const char **error)
         *error = "camera busy";
         return false;
     }
-    /* Show on the face that a photo is being taken. */
-    stackchan_face_set("thinking");
+    /* No thinking face here: switching mode during capture panicked
+     * on hardware (2026-12-13). The capture itself is brief; the
+     * reply and the uploaded photo are the indication. */
     camera_frame_t frame;
     esp_err_t err = camera_capture(&frame);
     if (err != ESP_OK) {
@@ -82,7 +83,6 @@ bool stackchan_camera_capture(char **jpeg_base64, const char **error)
                  : err == ESP_ERR_NOT_SUPPORTED ? "camera unavailable"
                                                  : "camera capture failed";
         ESP_LOGW(TAG, "Muse camera capture failed: %s", esp_err_to_name(err));
-        stackchan_face_set("idle");
         atomic_store(&s_busy, false);
         return false;
     }
@@ -103,7 +103,6 @@ bool stackchan_camera_capture(char **jpeg_base64, const char **error)
         s_last_upload_error = upload_error;
     }
     camera_release(&frame);
-    stackchan_face_set("idle");
     *error = *jpeg_base64 ? NULL : "camera memory allocation failed";
     atomic_store(&s_busy, false);
     return *jpeg_base64 != NULL;
