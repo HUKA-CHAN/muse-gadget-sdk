@@ -762,6 +762,41 @@ static bool vm_open(fetch_t *f, image_fetch_result_t *result, char *msg, size_t 
 
 // ---- Task --------------------------------------------------------------------
 
+// A URL is fetched over HTTPS only, through every redirect: never in
+// cleartext, and with no private-LAN http exception on this board. The
+// authority is parsed strictly (no userinfo, a non-empty host, and a
+// numeric port when present), mirroring the MuseChan image-fetch
+// hardening, so lookalike authorities cannot confuse the scheme check.
+static bool https_url_allowed(const char *url) {
+    if (strncasecmp(url, "https://", 8) != 0) return false;
+    const char *h = url + 8;
+    size_t len = strcspn(h, "/?#");
+    if (!len || memchr(h, '@', len)) return false;
+    if (h[0] == '[') {  // IPv6 literal: require a closing bracket.
+        const char *close = memchr(h, ']', len);
+        if (!close || close == h + 1) return false;
+        if (close + 1 == h + len) return true;
+        if (close[1] != ':') return false;
+        h = close + 2;
+        len = (size_t)((url + 8 + strcspn(url + 8, "/?#")) - h);
+        if (!len) return false;
+    } else {
+        const char *colon = memchr(h, ':', len);
+        if (colon == h) return false;  // empty host
+        if (!colon) return true;
+        h = colon + 1;
+        len = len - (size_t)(h - (url + 8));
+        if (!len) return false;
+    }
+    unsigned port = 0;
+    for (size_t i = 0; i < len; i++) {
+        if (!isdigit((unsigned char)h[i])) return false;
+        port = port * 10 + (unsigned)(h[i] - '0');
+        if (port > 65535) return false;
+    }
+    return port != 0;
+}
+
 #if IMAGE_FETCH_HTTP
 // esp_http_client_read keeps reading until it has all it was asked for, so a
 // server trickling bytes holds a single call far past the deadline. It
@@ -774,13 +809,14 @@ static esp_err_t on_http_event(esp_http_client_event_t *evt) {
     return ESP_OK;
 }
 
-// Is the client's current URL still https? A URL is fetched over HTTPS only,
-// through every redirect: never in cleartext.
+// Is the client's current URL still an allowed https URL? Checked after
+// every redirect, so a downgrade to http (LAN or otherwise) is refused
+// before it is followed. The buffer holds the whole URL so the authority
+// check sees all of it, not just a truncated prefix.
 static bool still_https(fetch_t *f) {
-    // get_url truncates; the scheme is all that is needed.
-    char url[16];
+    char url[512];
     if (esp_http_client_get_url(f->http, url, sizeof(url)) != ESP_OK) return false;
-    return strncasecmp(url, "https://", 8) == 0;
+    return https_url_allowed(url);
 }
 
 static esp_err_t open_following_redirects(fetch_t *f, int *status) {
@@ -1005,7 +1041,7 @@ static bool start(const char *target, bool vm, int row, int gray_levels,
         *code = "unsupported";
         *message = "no network on a BLE-only gadget: draw_file takes a file from the VM";
         return false;
-    } else if (strncasecmp(target, "https://", 8) != 0) {
+    } else if (!https_url_allowed(target)) {
         *code = "invalid_params";
         *message = "url must be https://";
         return false;
