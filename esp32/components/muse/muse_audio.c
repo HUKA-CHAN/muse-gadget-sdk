@@ -741,6 +741,39 @@ void muse_audio_chirp(int rising)
     muse_audio_write_end();
 }
 
+void muse_audio_boot_beep(void)
+{
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    wg1200_buzzer_beep(120);
+    vTaskDelay(pdMS_TO_TICKS(80));
+    wg1200_buzzer_beep(120);
+    return;
+#endif
+    /* PC-98 style "pipo": two short 2 kHz square-ish beeps with a gap.
+     * Runs once at boot, before the voice task, so no speech overlap. */
+    enum { TONE_MS = 120, GAP_MS = 80,
+           N = MUSE_AUDIO_RATE * TONE_MS / 1000,
+           G = MUSE_AUDIO_RATE * GAP_MS / 1000 };
+    static int16_t buf[N];
+    static const int16_t silence[G] = {0};
+    for (int beep = 0; beep < 2; beep++) {
+        float phase = 0;
+        for (int i = 0; i < N; i++) {
+            float x = (float)i / N;
+            phase += 2.0f * (float)M_PI * 2000.0f / MUSE_AUDIO_RATE;
+            float env = x < 0.05f ? x / 0.05f : (x > 0.9f ? (1.0f - x) / 0.1f : 1.0f);
+            /* Square-ish: fundamental plus a little 3rd harmonic. */
+            float s = sinf(phase) + 0.33f * sinf(3.0f * phase);
+            buf[i] = (int16_t)(s * env * 6000.0f);
+        }
+        muse_audio_write(buf, N);
+        if (beep == 0) {
+            muse_audio_write(silence, G);
+        }
+    }
+    muse_audio_write_end();
+}
+
 #if CONFIG_MUSE_REPLY_NOTIFY
 void muse_audio_notify(void)
 {

@@ -109,3 +109,6 @@ float muse_audio_level(const int16_t *mono, size_t frames);
 void muse_audio_chirp(int rising);
 /* Two-note "ping" for a reply that just arrived. */
 void muse_audio_notify(void);
+/* PC-98 style two-beep "pipo" at boot. Call once, after muse_audio_init
+ * and before the voice task starts, so it never overlaps speech. */
+void muse_audio_boot_beep(void);

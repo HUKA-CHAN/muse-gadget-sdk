@@ -3008,6 +3008,7 @@ esp_err_t muse_voice_start(QueueHandle_t queue)
         muse_state_set_caption("Audio didn't start");
         return ESP_FAIL;
     }
+    muse_audio_boot_beep();   /* PC-98 style "pipo", once, before any speech */
     /* Stack in PSRAM if there is any (this task never writes flash) to spare internal RAM for Wi-Fi/BLE;
      * a musegadgets BLE build with Opus adds its encoder's (mg_voice.h). */
     if (xTaskCreatePinnedToCoreWithCaps(voice_task, "muse_voice", 6144 + MG_VOICE_ENCODER_STACK, NULL, 6, &s_voice_task,
