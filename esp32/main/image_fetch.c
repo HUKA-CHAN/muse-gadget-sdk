@@ -154,6 +154,7 @@ typedef struct {
     bool low_memory;
     bool timed_out;
     bool left_https;   // a redirect went somewhere other than https
+    bool started_https;  // the original URL was https: redirects must stay https
     // JPEG output placement and one MCU converted for the panel.
     int x0, y0;
 #if !JPEG_PERIPHERAL
@@ -777,29 +778,104 @@ static esp_err_t on_http_event(esp_http_client_event_t *evt) {
 // MuseChan: plain http is allowed to a private-LAN address only, so the
 // paired Muse can show photos from the home image store (display.draw_url
 // with a LAN URL), as the MuseChan fork allowed. Everything else stays
-// https-only, through every redirect.
-static bool http_private_lan(const char *url) {
-    if (strncasecmp(url, "http://", 7) != 0) return false;
+// https-only, through every redirect. The authority is parsed strictly:
+// no userinfo (@), and the host must be a dotted-quad IPv4 literal in a
+// private range, so lookalike hostnames (192.168.1.1.evil.example) and
+// userinfo tricks (192.168.0.1@evil.example) never pass.
+static bool parse_ipv4(const char *s, size_t len, unsigned octets[4]) {
+    size_t i = 0;
+    for (int part = 0; part < 4; part++) {
+        if (i >= len || !isdigit((unsigned char)s[i])) return false;
+        unsigned value = 0;
+        int digits = 0;
+        while (i < len && isdigit((unsigned char)s[i])) {
+            value = value * 10 + (unsigned)(s[i] - '0');
+            if (++digits > 3 || value > 255) return false;
+            i++;
+        }
+        octets[part] = value;
+        if (part < 3) {
+            if (i >= len || s[i] != '.') return false;
+            i++;
+        }
+    }
+    return i == len;
+}
+
+// The authority (host[:port]) of an http URL, or NULL. Sets host_len/port.
+static const char *http_authority(const char *url, size_t *host_len, unsigned *port) {
+    if (strncasecmp(url, "http://", 7) != 0) return NULL;
     const char *h = url + 7;
-    unsigned a, b;
-    if (sscanf(h, "%u.%u.", &a, &b) != 2) return false;
-    return a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168);
+    size_t len = strcspn(h, "/?#");
+    if (!len || memchr(h, '@', len) || memchr(h, '[', len)) return NULL;
+    const char *colon = memchr(h, ':', len);
+    *host_len = colon ? (size_t)(colon - h) : len;
+    *port = 80;
+    if (colon) {
+        if (colon + 1 >= h + len) return NULL;
+        unsigned value = 0;
+        for (const char *p = colon + 1; p < h + len; p++) {
+            if (!isdigit((unsigned char)*p)) return NULL;
+            value = value * 10 + (unsigned)(*p - '0');
+            if (value > 65535) return NULL;
+        }
+        if (!value) return NULL;
+        *port = value;
+    }
+    return h;
+}
+
+static bool http_private_lan(const char *url) {
+    size_t host_len;
+    unsigned port;
+    const char *h = http_authority(url, &host_len, &port);
+    if (!h) return false;
+    unsigned o[4];
+    if (!parse_ipv4(h, host_len, o)) return false;
+    return o[0] == 10 || (o[0] == 172 && o[1] >= 16 && o[1] <= 31)
+        || (o[0] == 192 && o[1] == 168);
 }
 
 static bool url_allowed(const char *url) {
     return strncasecmp(url, "https://", 8) == 0 || http_private_lan(url);
 }
 
-// Is the client's current URL still allowed (https, or http to the LAN)?
+// Is the client's current URL still allowed? A fetch that started on https
+// must stay on https (no downgrade redirect to LAN http); one that started
+// on LAN http may stay there or move to https.
 static bool still_https(fetch_t *f) {
-    char url[32];
+    char url[512];
     if (esp_http_client_get_url(f->http, url, sizeof(url)) != ESP_OK) return false;
+    if (f->started_https) return strncasecmp(url, "https://", 8) == 0;
     return url_allowed(url);
 }
+
+#if defined(CONFIG_MUSE_PHOTO_UPLOAD_URL) && defined(CONFIG_MUSE_PHOTO_UPLOAD_TOKEN)
+// Send the image-store auth header only to the configured store itself
+// (same host and port as the photo upload endpoint), so the store can
+// require authentication on GET as well as POST, and the token never
+// goes to any other LAN host a URL might name.
+static void set_store_auth(fetch_t *f) {
+    if (!CONFIG_MUSE_PHOTO_UPLOAD_TOKEN[0] || !CONFIG_MUSE_PHOTO_UPLOAD_URL[0]) return;
+    char url[512];
+    if (esp_http_client_get_url(f->http, url, sizeof(url)) != ESP_OK) return;
+    size_t host_len, store_len;
+    unsigned port, store_port;
+    const char *h = http_authority(url, &host_len, &port);
+    const char *store = http_authority(CONFIG_MUSE_PHOTO_UPLOAD_URL, &store_len, &store_port);
+    if (h && store && host_len == store_len && port == store_port
+        && memcmp(h, store, host_len) == 0) {
+        esp_http_client_set_header(f->http, "X-Photo-Auth", CONFIG_MUSE_PHOTO_UPLOAD_TOKEN);
+    }
+}
+#else
+static void set_store_auth(fetch_t *f) { (void)f; }
+#endif
 
 static esp_err_t open_following_redirects(fetch_t *f, int *status) {
     for (int i = 0;; i++) {
         if (!within_deadline(f)) return ESP_ERR_TIMEOUT;
+        set_store_auth(f);
         esp_err_t err = esp_http_client_open(f->http, 0);
         if (err != ESP_OK) return err;
         esp_http_client_fetch_headers(f->http);
@@ -834,6 +910,7 @@ static bool http_open(fetch_t *f, image_fetch_result_t *result, char *msg, size_
         .event_handler = on_http_event,
         .user_data = f,
     };
+    f->started_https = strncasecmp(f->url, "https://", 8) == 0;
     f->http = esp_http_client_init(&cfg);
     int status = 0;
     esp_err_t err = f->http ? open_following_redirects(f, &status) : ESP_ERR_NO_MEM;
