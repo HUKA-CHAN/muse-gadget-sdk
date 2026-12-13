@@ -22,6 +22,7 @@
 #endif
 #include "muse_bootguard.h"
 #include "muse_local_press.h"
+#include "muse_ota_gate.h"
 #include "muse_restart.h"
 #include "muse_wdt.h"
 #include "muse_input.h"
@@ -1658,6 +1659,13 @@ static unsigned update_prompt_press(unsigned phys)
         /* A key's own press, at its edge; never a finger held on the face (MUSE_BTN_TALK_HELD, reported long after it
          * went down). */
         bool face = k == 0 && (phys & MUSE_BTN_TALK_HELD);
+        if ((phys & keys[k][0]) && !face && muse_ota_gate_prompting()) {
+            /* A remote firmware update asks (muse_ota_gate.h): the
+             * gadget's own key approves it, and does nothing else. */
+            muse_ota_gate_note();
+            phys &= ~keys[k][0];
+            held |= keys[k][1];
+        }
         if ((phys & keys[k][0]) && !face && muse_local_press_prompting()
             && muse_local_press_note("a press of the gadget's own key on the update prompt")) {
             phys &= ~keys[k][0];

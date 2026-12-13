@@ -628,6 +628,17 @@ menu "Muse"
             reject unauthenticated uploads. Keep real tokens in the
             per-build sdkconfig only; never commit one here.
 
+    config MUSE_OTA_ALLOWED_HOST
+        string "Only host a remote firmware update may download from"
+        depends on MUSE_HATCH
+        default ""
+        help
+            firmware.update only downloads from this exact host (https,
+            port 443), and only after approval on the device itself.
+            Empty disables remote firmware updates entirely. Keep the
+            real host in the per-build sdkconfig only; never commit
+            one here.
+
     config MUSE_LATIN_FONT
         bool "Show Vietnamese and other accented letters in captions"
         depends on MUSE_ENABLED && !MUSE_UI_FREEINK
