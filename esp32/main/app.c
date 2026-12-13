@@ -132,6 +132,7 @@
 #if CONFIG_MUSE_ENABLED
 #include "muse_glue.h"
 #include "muse_input.h"
+#include "muse_ota_gate.h"
 #if CONFIG_MUSE_HATCH
 #include "muse_chat.h"
 #endif
@@ -4417,6 +4418,8 @@ static cJSON *wakeword_disable_command(void) {
 typedef struct {
     noise_ctrl_session_generation_t session_generation;
     char request_id[64];
+    char *url;   /* owned; freed by the approval task / callback path */
+    bool force;
 } device_ota_ctx_t;
 
 static const char *device_ota_result_name(ota_result_t result) {
@@ -4459,7 +4462,60 @@ static void device_ota_done(const ota_event_t *ev, void *user) {
     }
     noise_ctrl_send_command_result(ctx->session_generation,
                                    ctx->request_id, result);
+    free(ctx->url);
     free(ctx);
+}
+
+/* The download host allowlist: firmware.update only fetches from
+ * CONFIG_MUSE_OTA_ALLOWED_HOST (exact host, https, port 443). Empty
+ * disables remote updates entirely (fail closed). The real host lives
+ * in the per-build sdkconfig only. */
+static bool ota_url_host_allowed(const char *url) {
+#if defined(CONFIG_MUSE_OTA_ALLOWED_HOST)
+    const char *allowed = CONFIG_MUSE_OTA_ALLOWED_HOST;
+#else
+    const char *allowed = "";
+#endif
+    if (!allowed[0] || strncmp(url, "https://", 8) != 0) {
+        return false;
+    }
+    const char *authority = url + 8;
+    size_t host_len = strlen(allowed);
+    if (strncasecmp(authority, allowed, host_len) != 0) {
+        return false;
+    }
+    const char *rest = authority + host_len;
+    if (strncmp(rest, ":443", 4) == 0) {
+        rest += 4;
+    }
+    /* The authority must end here: no userinfo, no other port, no
+     * look-alike suffix host. */
+    return *rest == '/' || *rest == '?' || *rest == '#' || *rest == '\0';
+}
+
+/* Waits for approval on the device itself (muse_ota_gate.h), then
+ * starts the updater. force rides along only through this approval:
+ * there is no path from the command to the updater that skips it. */
+static void device_ota_approval_task(void *arg) {
+    device_ota_ctx_t *ctx = arg;
+#if CONFIG_MUSE_ENABLED
+    muse_input_wake("a firmware update asks for approval");
+#endif
+    if (!muse_ota_gate_wait()) {
+        ota_event_t ev = { .result = OTA_RESULT_REFUSED,
+                           .detail = "not approved on the device" };
+        device_ota_done(&ev, ctx);
+        vTaskDelete(NULL);
+        return;
+    }
+    /* The updater copies the URL before returning; the callback owns
+     * ctx from here and may already have run (and freed it). */
+    if (!app_start_remote_ota(ctx->url, ctx->force, device_ota_done, ctx)) {
+        ota_event_t ev = { .result = OTA_RESULT_FAILED,
+                           .detail = "another setup operation is active" };
+        device_ota_done(&ev, ctx);
+    }
+    vTaskDelete(NULL);
 }
 
 // Runs on the session task (Wi-Fi's Noise session, or a BLE-only gadget's
@@ -4601,18 +4657,32 @@ static cJSON *on_ws_command(
                                      "force must be integer 0 or 1");
             }
         }
+        if (!ota_url_host_allowed(url->valuestring)) {
+            return command_error("refused",
+                                 "firmware URL host is not allowed");
+        }
+        if (!muse_ota_gate_begin()) {
+            return command_error("busy",
+                                 "another firmware update is pending");
+        }
         device_ota_ctx_t *ctx = calloc(1, sizeof(*ctx));
-        if (!ctx) return command_error("out_of_memory", "failed to allocate");
+        if (!ctx) {
+            muse_ota_gate_cancel();
+            (void)muse_ota_gate_wait();
+            return command_error("out_of_memory", "failed to allocate");
+        }
         ctx->session_generation = session_generation;
         strncpy(ctx->request_id, request_id, sizeof(ctx->request_id) - 1);
-        /* The updater copies the URL before returning; the callback owns
-         * ctx from here and may already have run (and freed it) by the
-         * time this returns, so ctx is not touched again. */
-        if (!app_start_remote_ota(url->valuestring, force_value,
-                                  device_ota_done, ctx)) {
+        ctx->url = strdup(url->valuestring);
+        ctx->force = force_value;
+        if (!ctx->url
+            || xTaskCreate(device_ota_approval_task, "ota_approve", 4096,
+                           ctx, 4, NULL) != pdPASS) {
+            muse_ota_gate_cancel();
+            (void)muse_ota_gate_wait();
+            free(ctx->url);
             free(ctx);
-            return command_error("busy",
-                                 "another setup operation is active");
+            return command_error("out_of_memory", "failed to allocate");
         }
         cJSON *async = cJSON_CreateObject();
         cJSON_AddBoolToObject(async, "_async", true);

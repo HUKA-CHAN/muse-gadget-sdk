@@ -29,6 +29,7 @@ if(CONFIG_MUSE_ENABLED)
         "muse_console.c"
         "muse_state.c"
         "muse_options.c"
+        "muse_ota_gate.c"
         "muse_battery.c"
         "muse_battery_policy.c"
         "muse_charge_dark.c"

@@ -33,6 +33,7 @@
 
 #include <stdatomic.h>
 #include "muse_options_ui.h"
+#include "muse_ota_gate.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -426,6 +427,7 @@ typedef enum {
     PAIR_OK_NONE = 0,
     PAIR_OK_SETUP,    /* a re-setup's Confirm (on_pair_ok) */
     PAIR_OK_UPDATE,   /* the update's Confirm (on_pair_ok; on_any_press passes it only a real touch) */
+    PAIR_OK_OTA,      /* a remote firmware update's Confirm (muse_ota_gate.h) */
 } pair_ok_t;
 static pair_ok_t s_pair_ok;
 
@@ -495,6 +497,13 @@ static void on_pair_ok(lv_event_t *e)
     lv_indev_get_point(indev, &pt);
     if (!lv_obj_hit_test(s_pair_code, &pt)) {
         return;   /* let go off the control: no tap */
+    }
+    if (s_pair_ok == PAIR_OK_OTA) {
+        if (muse_ota_gate_prompting()) {
+            muse_ota_gate_note();
+            muse_state_poke();
+        }
+        return;
     }
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
     if (s_pair_ok == PAIR_OK_UPDATE) {
@@ -2651,6 +2660,32 @@ static void swipe_down(void);
 static void on_any_press(lv_event_t *e)
 {
     s_press_us = esp_timer_get_time();
+    if (s_pair_ok == PAIR_OK_OTA && muse_ota_gate_prompting()) {
+        /* The remote update card's Confirm, a real tap on it, approves
+         * (on_pair_ok, at the tap's release); a real touch elsewhere
+         * cancels. Injected touches do neither. */
+        lv_point_t pt;
+        lv_area_t ok;
+        lv_indev_t *indev = lv_event_get_user_data(e);
+        if (!indev) {
+            return;
+        }
+        lv_indev_get_point(indev, &pt);
+        lv_obj_get_coords(s_pair_code, &ok);
+        bool on = !lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN) && lv_area_is_point_on(&ok, &pt, 0);
+        if (!touch_confirms()) {
+            ESP_LOGW(TAG, "update approval: a real press is needed");
+        } else if (on) {
+            muse_state_poke();
+            return;   /* to Confirm: its tap approves (on_pair_ok) */
+        } else {
+            muse_ota_gate_cancel();
+        }
+        lv_indev_stop_processing(indev);
+        lv_indev_wait_release(indev);
+        muse_state_poke();
+        return;
+    }
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
     if (s_pair_ok == PAIR_OK_UPDATE && muse_local_press_prompting() && atomic_load(&s_ask_shown)) {
         /* The update card's Confirm, a real tap on it, confirms the update (on_pair_ok, at the tap's release on the
@@ -3406,6 +3441,26 @@ static void update_chrome(float now)
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
         mg_ble_update_ui_shown(upd);
 #endif
+    } else if (muse_ota_gate_prompting()) {
+        /* A remote firmware update asks for approval on the device
+         * (muse_ota_gate.h): the same card, Confirm to approve, a
+         * touch elsewhere or the timeout to refuse. */
+        char hint[48];
+        if (muse_board->touch) {
+            snprintf(hint, sizeof(hint), "Tap Confirm to update (%ds)",
+                     muse_ota_gate_seconds_left());
+        } else {
+            snprintf(hint, sizeof(hint), "Press a key to update (%ds)",
+                     muse_ota_gate_seconds_left());
+        }
+        set_pair_ok(muse_board->touch ? PAIR_OK_OTA : PAIR_OK_NONE);
+        if (strcmp("Confirm", lv_label_get_text(s_pair_code)) != 0
+            || strcmp("Confirm update", lv_label_get_text(s_pair_title)) != 0
+            || strcmp(hint, lv_label_get_text(s_pair_hint)) != 0) {
+            lv_label_set_text(s_pair_code, "Confirm");
+            lv_label_set_text(s_pair_title, "Confirm update");
+            lv_label_set_text(s_pair_hint, hint);
+        }
     } else if (let_go) {
         /* What happens if it isn't: the power chip's long press is ROM
          * download mode (the physical recovery tier, kept as it is). */
@@ -3454,10 +3509,13 @@ static void update_chrome(float now)
             lv_label_set_text(s_pair_hint, shown_hint);
         }
     }
-    if (upd ? !ask : (let_go || (!b.passkey && !confirm))) {
+    if (upd ? !ask : (!muse_ota_gate_prompting()
+                       && (let_go || (!b.passkey && !confirm)))) {
         set_pair_ok(PAIR_OK_NONE);   /* (an update that isn't asking, or a passkey on the card) */
     }
-    lv_obj_set_flag(s_pair, LV_OBJ_FLAG_HIDDEN, !b.passkey && !confirm && !let_go && !upd);
+    lv_obj_set_flag(s_pair, LV_OBJ_FLAG_HIDDEN,
+                    !b.passkey && !confirm && !let_go && !upd
+                    && !muse_ota_gate_prompting());
     sync_card();   /* the subtitle band and the call's controls go at once */
     /* The confirm press counts only while the card is on show: drawn, not under the video view
      * (it writes the panel past LVGL) or a subtitle band, the screen lit. */

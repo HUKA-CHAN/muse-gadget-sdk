@@ -18,7 +18,7 @@
 
 // Local build identifier, reported by device.health as build_id so the
 // running image can be told apart from earlier builds with the same version.
-#define MUSE_BUILD_ID "fwupdate-20261213"
+#define MUSE_BUILD_ID "ota-approve-20261213"
 #include "noise_control.h"
 #if CONFIG_MUSE_WASM_APPS
 #include "muse_apps.h"
@@ -2233,8 +2233,10 @@ static char *build_register_json(void) {
         // in the command list. The BLE action itself is unchanged.
         add_command(commands, "firmware.update",
                     "Download signed firmware from url, install and reboot. "
-                    "Only when the human asks; verify with device.health "
-                    "after it reconnects.",
+                    "Only from the configured host, and only after the "
+                    "human approves on the device screen (30 s to tap "
+                    "Confirm). Only when the human asks; verify with "
+                    "device.health after it reconnects.",
                     ota_required, ota_optional);
         // The download alone may take up to 10 minutes (ota.c).
         cJSON_AddNumberToObject(
