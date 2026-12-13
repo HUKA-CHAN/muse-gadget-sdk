@@ -4516,6 +4516,14 @@ static cJSON *on_ws_command(
         cJSON_AddBoolToObject(result, "ok", true);
         return result;
     }
+    if (strcmp(command, "device.restart") == 0) {
+        /* Planned restart (esp_restart via muse_restart), delayed so this
+         * reply goes out first. */
+        muse_restart_soon_after(MUSE_RESTART_OTHER, 500);
+        cJSON *result = cJSON_CreateObject();
+        cJSON_AddBoolToObject(result, "ok", true);
+        return result;
+    }
 #if CONFIG_MUSE_HATCH
     if (strcmp(command, "device.speak") == 0) {
         cJSON *text = cJSON_GetObjectItem(params, "text");

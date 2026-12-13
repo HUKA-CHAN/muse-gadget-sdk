@@ -2195,6 +2195,10 @@ static char *build_register_json(void) {
                 "Power the device off. It stays off until the power button "
                 "is pressed. Only use it when the human asks for it.",
                 nullptr, nullptr);
+    add_command(commands, "device.restart",
+                "Restart the device. It reboots and reconnects on its own. "
+                "Only use it when the human asks for it.",
+                nullptr, nullptr);
 #if CONFIG_MUSE_HATCH
     {
         cJSON *speak_required = cJSON_CreateObject();
