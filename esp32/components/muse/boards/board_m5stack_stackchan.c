@@ -159,6 +159,16 @@ static void pitch_stall_reset(void);
 static volatile int s_look_yaw_raw, s_look_pitch_raw;
 static volatile int64_t s_look_until_us;
 
+/* camera.capture in progress: the motion task blinks the base LEDs
+ * white while this is set (see the LED priority there). Set/cleared by
+ * stackchan_camera.c around the capture + upload; no mode switch. */
+static volatile bool s_capture_active;
+
+void stackchan_capture_led_set(bool active)
+{
+    s_capture_active = active;
+}
+
 esp_err_t stackchan_head_look(int yaw_deg, int pitch_deg)
 {
     if (!s_servos_ready) {
@@ -628,6 +638,7 @@ static void stackchan_motion_task(void *arg)
     uint32_t last_move_tick = 0;   /* last tick the goal changed (start-up centring counts) */
     bool led_blink_override = false;   /* servo blink owns the LEDs this tick */
     bool prev_speak_blink = false;     /* for speak-blink edge logs */
+    bool prev_capture_blink = false;   /* for capture-blink edge logs */
     bool quiet = false;   /* asleep or off: torque and LEDs off, and nothing written */
 
     while (1) {
@@ -649,7 +660,7 @@ static void stackchan_motion_task(void *arg)
         /* Asleep (the screen dark) or powered off: torque and LEDs off once,
          * then no servo or LED writes until it wakes. */
         if (mode == MUSE_MODE_OFF ||
-            (muse_state_asleep() && !muse_hatch_speak_playing())) {
+            (muse_state_asleep() && !muse_hatch_speak_playing() && !s_capture_active)) {
             if (!quiet) {
                 scs_set_torque(SERVO_ID_YAW, false);
                 scs_set_torque(SERVO_ID_PITCH, false);
@@ -866,6 +877,27 @@ static void stackchan_motion_task(void *arg)
                 stackchan_set_leds_rgb(0, 255, 190);
             } else {
                 stackchan_set_leds_rgb(0, 20, 15);
+            }
+            led_blink_override = true;
+        }
+
+        /* Capture blink: white ~4 Hz while camera.capture runs, so a
+         * photo being taken is visible without a face/mode switch
+         * (that panicked during capture). Priority: speech turquoise
+         * above wins; this overrides the servo amber and the mode
+         * pattern. When it ends in idle, the led_blink_override clear
+         * above turns the LEDs off; other modes repaint every tick. */
+        bool capture_blink = s_capture_active && !low_battery &&
+                             !speak_blink && mode != MUSE_MODE_SPEAKING;
+        if (capture_blink != prev_capture_blink) {
+            ESP_LOGI(TAG, "capture LED blink %s", capture_blink ? "on" : "off");
+            prev_capture_blink = capture_blink;
+        }
+        if (capture_blink) {
+            if ((tick / 3) % 2 == 0) {
+                stackchan_set_leds_rgb(200, 200, 200);
+            } else {
+                stackchan_set_leds_rgb(0, 0, 0);
             }
             led_blink_override = true;
         }

@@ -786,6 +786,10 @@ static bool parse_ipv4(const char *s, size_t len, unsigned octets[4]) {
     size_t i = 0;
     for (int part = 0; part < 4; part++) {
         if (i >= len || !isdigit((unsigned char)s[i])) return false;
+        /* No leading zeros: lwIP's ip4addr_aton() reads a leading 0 as
+         * octal, so "010.8.8.8" would pass here as 10.8.8.8 (LAN) yet
+         * connect to 8.8.8.8. Reject the ambiguous spelling outright. */
+        if (s[i] == '0' && i + 1 < len && isdigit((unsigned char)s[i + 1])) return false;
         unsigned value = 0;
         int digits = 0;
         while (i < len && isdigit((unsigned char)s[i])) {
@@ -864,18 +868,23 @@ static bool still_https(fetch_t *f) {
 static void set_store_auth(fetch_t *f) {
     if (!CONFIG_MUSE_PHOTO_UPLOAD_TOKEN[0] || !CONFIG_MUSE_PHOTO_UPLOAD_URL[0]) return;
     char *url = malloc(512);  // heap: see still_https()
-    if (!url) return;
-    if (esp_http_client_get_url(f->http, url, 512) == ESP_OK) {
+    bool is_store = false;
+    if (url && esp_http_client_get_url(f->http, url, 512) == ESP_OK) {
         size_t host_len, store_len;
         unsigned port, store_port;
         const char *h = http_authority(url, &host_len, &port);
         const char *store = http_authority(CONFIG_MUSE_PHOTO_UPLOAD_URL, &store_len, &store_port);
-        if (h && store && host_len == store_len && port == store_port
-            && memcmp(h, store, host_len) == 0) {
-            esp_http_client_set_header(f->http, "X-Photo-Auth", CONFIG_MUSE_PHOTO_UPLOAD_TOKEN);
-        }
+        is_store = h && store && host_len == store_len && port == store_port
+            && memcmp(h, store, host_len) == 0;
     }
     free(url);
+    if (is_store) {
+        esp_http_client_set_header(f->http, "X-Photo-Auth", CONFIG_MUSE_PHOTO_UPLOAD_TOKEN);
+    } else {
+        /* Called before every redirect hop: a header set for the store
+         * must not ride along to wherever a redirect leads. */
+        esp_http_client_delete_header(f->http, "X-Photo-Auth");
+    }
 }
 #else
 static void set_store_auth(fetch_t *f) { (void)f; }
