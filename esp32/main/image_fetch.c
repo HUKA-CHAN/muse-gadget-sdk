@@ -814,9 +814,15 @@ static esp_err_t on_http_event(esp_http_client_event_t *evt) {
 // before it is followed. The buffer holds the whole URL so the authority
 // check sees all of it, not just a truncated prefix.
 static bool still_https(fetch_t *f) {
-    char url[512];
-    if (esp_http_client_get_url(f->http, url, sizeof(url)) != ESP_OK) return false;
-    return https_url_allowed(url);
+    /* Heap, not stack: the fetch task's stack also carries the HTTP
+     * client and JPEG decoder; on the StackChan board a 512-byte URL
+     * buffer on it overflowed the task (panic on draw_url). */
+    char *url = malloc(512);
+    if (!url) return false;
+    bool ok = esp_http_client_get_url(f->http, url, 512) == ESP_OK
+        && https_url_allowed(url);
+    free(url);
+    return ok;
 }
 
 static esp_err_t open_following_redirects(fetch_t *f, int *status) {
