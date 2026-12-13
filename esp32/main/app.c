@@ -4471,6 +4471,8 @@ static const char STACKCHAN_GUIDE[] =
     "gist of your chat replies on the device.\n"
     "- Power the device off with device.power_off, only when your "
     "human asks for it. It stays off until the power key is pressed.\n"
+    "- Restart the device with device.restart, only when your human "
+    "asks for it. It reboots and reconnects on its own.\n"
     "- The twelve base LEDs follow the conversational state (listening, "
     "thinking, speaking) and go off when idle.\n"
     "\n"
@@ -4697,6 +4699,14 @@ static cJSON *on_ws_command(
 #endif
     if (strcmp(command, "device.power_off") == 0) {
         muse_input_request_power_off();
+        cJSON *result = cJSON_CreateObject();
+        cJSON_AddBoolToObject(result, "ok", true);
+        return result;
+    }
+    if (strcmp(command, "device.restart") == 0) {
+        /* Planned restart (esp_restart via muse_restart), delayed so this
+         * reply goes out first. */
+        muse_restart_soon_after(MUSE_RESTART_OTHER, 500);
         cJSON *result = cJSON_CreateObject();
         cJSON_AddBoolToObject(result, "ok", true);
         return result;
