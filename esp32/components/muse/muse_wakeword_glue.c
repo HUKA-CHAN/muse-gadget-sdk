@@ -17,6 +17,7 @@
 /* Built only with CONFIG_MUSE_WAKEWORD_ENABLE (components/muse/CMakeLists.txt);
  * the header has the no-op stubs for builds without it. */
 #include "muse_wakeword_glue.h"
+#include "muse_pin.h"
 
 #include "sdkconfig.h"
 
@@ -120,6 +121,7 @@ bool muse_wakeword_enabled(void)
 
 bool muse_wakeword_turn_wanted(uint32_t disables)
 {
+    if (muse_pin_locked()) return false;   /* boot PIN lock */
     return s_started && atomic_load(&s_disables) == disables;
 }
 

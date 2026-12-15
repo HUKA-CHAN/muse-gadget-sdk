@@ -20,6 +20,7 @@
 #if CONFIG_MUSE_HEAP_WATCH
 #include "muse_heapwatch.h"
 #endif
+#include "muse_pin.h"
 #include "muse_bootguard.h"
 #include "muse_local_press.h"
 #include "muse_ota_gate.h"
@@ -376,6 +377,7 @@ static int64_t s_post_at_us;
 
 static void post(muse_ptt_t type, bool wake)
 {
+    if (type == MUSE_PTT_DOWN && muse_pin_locked()) return;   /* boot PIN lock: no talk turn */
     muse_input_event_t ev = { .type = type, .wake = wake, .epoch = muse_input_call_epoch(),
                               .at_us = s_post_at_us ? s_post_at_us : esp_timer_get_time() };
     if (type == MUSE_PTT_DOWN) {

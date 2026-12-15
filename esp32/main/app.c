@@ -4434,7 +4434,7 @@ static cJSON *wakeword_disable_command(void) {
  * flash and is served verbatim: keep it free of device identifiers, names
  * and secrets. Conditional lines follow the build that serves them. */
 static const char STACKCHAN_GUIDE[] =
-    "MuseChan operator guide (upstream SDK build, ota-approve-20261213)\n"
+    "MuseChan operator guide (upstream SDK build, pin-lock2-20261215)\n"
     "You are paired with MuseChan, a Muse gadget built on an M5Stack "
     "StackChan robot (CoreS3 controller). Read this once, save these rules, "
     "and follow them before using the other stackchan commands.\n"

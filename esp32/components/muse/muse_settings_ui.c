@@ -51,6 +51,8 @@
 #include "muse_link.h"
 #include "muse_passcode.h"
 #include "muse_passcode_ui.h"
+#include "muse_pin.h"
+#include "muse_pin_ui.h"
 #include "muse_settings.h"
 #if CONFIG_MUSE_AVATAR_SYNC
 #include "muse_avatar.h"
@@ -2268,6 +2270,7 @@ static void build_talk_page(lv_obj_t *tile)
  * ask for the current code first. */
 static lv_obj_t *s_pass_on, *s_pass_sw, *s_pass_change, *s_pass_lock, *s_pass_lock_val;
 static lv_obj_t *s_pass_lock_rows[2], *s_pass_lock_checks[2];
+static void on_pin_lock_row(lv_event_t *e) { (void)e; muse_pin_ui_open_settings(); }
 static void build_pass_page(lv_obj_t *tile);
 static void build_pass_lock_page(lv_obj_t *tile);
 static const page_t PASS = { &s_passp, build_pass_page, NULL };
@@ -3536,6 +3539,7 @@ static void build_home(lv_obj_t *tile)
 #if CONFIG_MUSE_AVATAR_SYNC
     row(list, LV_SYMBOL_IMAGE, "Avatar", &s_home_avatar, on_nav, (void *)&AVATAR);
 #endif
+    icon_row(list, MUSE_ICON_LOCK, "PIN lock", NULL, on_pin_lock_row, NULL);
     s_home_pass = NULL;
     if (muse_passcode_supported()) {
         /* After Display, On / Off. */

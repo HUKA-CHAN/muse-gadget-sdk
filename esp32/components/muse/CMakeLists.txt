@@ -30,6 +30,7 @@ if(CONFIG_MUSE_ENABLED)
         "muse_state.c"
         "muse_options.c"
         "muse_ota_gate.c"
+        "muse_pin.c"
         "muse_battery.c"
         "muse_battery_policy.c"
         "muse_charge_dark.c"
@@ -103,7 +104,7 @@ if(CONFIG_MUSE_ENABLED)
             list(APPEND srcs "muse_icons.c")
         endif()
         list(APPEND srcs "muse_home.c" "muse_type.c" "muse_touch.c"
-                         "muse_options_ui.c" "muse_menu.c" "muse_settings_ui.c" "muse_keypad.c")
+                         "muse_options_ui.c" "muse_menu.c" "muse_settings_ui.c" "muse_keypad.c" "muse_pin_ui.c")
         if(CONFIG_MUSE_GADGET_BLE_AUDIO)
             list(APPEND srcs "muse_passcode_ui.c")
         endif()

@@ -29,6 +29,7 @@
 #include "freertos/task.h"
 
 #include "muse_state.h"
+#include "muse_pin.h"
 #include "stackchan_commands.h"
 
 static const char *TAG = "stackchan_pet";
@@ -90,7 +91,7 @@ static void pet_task(void *arg)
         if (i2c_master_transmit_receive(s_si12t, (uint8_t[]){ SI12T_OUTPUT1 }, 1,
                                         &out, 1, 50) == ESP_OK) {
             bool touched = (out & 0x3F) != 0;
-            if (touched && !was_touched) {
+            if (touched && !was_touched && !muse_pin_locked()) {   /* boot PIN lock: no pat reaction */
                 ESP_LOGI(TAG, "head pat (channels %02x)", out);
                 if (muse_state_asleep()) {
                     muse_state_set_asleep(false);
