@@ -18,8 +18,9 @@
 
 // Local build identifier, reported by device.health as build_id so the
 // running image can be told apart from earlier builds with the same version.
-#define MUSE_BUILD_ID "ota-approve-20261213"
+#define MUSE_BUILD_ID "pin-lock2-20261215"
 #include "noise_control.h"
+#include "muse_pin.h"
 #if CONFIG_MUSE_WASM_APPS
 #include "muse_apps.h"
 #endif
@@ -2954,6 +2955,22 @@ static void handle_invoke_request(
     }
 
     ESP_LOGI(TAG, "invoke request: command=%s", command);
+
+    /* Boot PIN lock: while locked only health/power_off/restart/discover
+     * pass; everything else (device.speak and reminders included) is
+     * refused here, never queued. */
+    if (muse_pin_locked() && !muse_pin_command_allowed(command)) {
+        cJSON *result = cJSON_CreateObject();
+        cJSON_AddBoolToObject(result, "ok", false);
+        cJSON *error = cJSON_CreateObject();
+        cJSON_AddStringToObject(error, "code", "locked");
+        cJSON_AddStringToObject(error, "message",
+                                "device is locked; enter the PIN on the device");
+        cJSON_AddItemToObject(result, "error", error);
+        queue_result(session_generation, request_id, result);
+        cJSON_Delete(root);
+        return;
+    }
 
 #ifdef PRODUCT_CONTROL_INVOKE
     if (PRODUCT_CONTROL_INVOKE(command, cmd_params, session_generation, request_id)) {

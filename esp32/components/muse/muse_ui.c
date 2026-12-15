@@ -81,6 +81,8 @@ extern uint16_t muse_pixel_cell_rgb565(int x, int y) __attribute__((weak));
 #endif
 #include "muse_passcode.h"
 #include "muse_passcode_ui.h"
+#include "muse_pin.h"
+#include "muse_pin_ui.h"
 #if CONFIG_MUSE_AVATAR_SYNC
 #include "muse_avatar.h"
 #if CONFIG_MUSE_UI_THEME
@@ -2978,6 +2980,7 @@ static void build_overlays(void)
     if (s_home) {
         muse_passcode_ui_build();
     }
+    muse_pin_ui_build(s_w, s_h, muse_board->round);   /* boot PIN lock card, top layer */
 
     /* BLE pairing code, or the Muse app's ask for the talk button: a centred
      * column in one typeface, the code large. The small card grows with the hint. */
@@ -4200,6 +4203,7 @@ static void frame_tick_body(void)
     }
 #endif
     passcode_screens_tick();
+    muse_pin_ui_tick();   /* boot PIN lock: card up while locked */
     muse_home_bench_tick();   /* the "Bench" mark, over whatever LVGL shows (over video: muse_call.c) */
     volume_watch();   /* before video, so a call's video shows it too */
 #if CONFIG_MUSE_VIDEO
