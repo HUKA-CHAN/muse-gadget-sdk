@@ -206,7 +206,12 @@ void muse_options_ui_tick(bool available)
         s_expanded = false;
         s_button_suppressed = true;   /* dismissed: leave nothing on the face */
     }
-    if (s_expanded && lv_tick_elaps(s_expanded_since_ms) >= OPTIONS_CARD_MS) {
+    /* Time out from arrival (or the last re-expansion via the Options
+     * button, which refreshes s_expanded_since_ms), whether or not the
+     * card is currently expanded: a collapsed Options button must not
+     * linger on the face after the owner answered in the chat. */
+    if (have && !s_button_suppressed &&
+        lv_tick_elaps(s_expanded_since_ms) >= OPTIONS_CARD_MS) {
         s_expanded = false;   /* answered elsewhere, or not now: stop covering the face */
         s_button_suppressed = true;
     }
