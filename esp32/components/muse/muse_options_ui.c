@@ -21,11 +21,19 @@
 #include <stdint.h>
 #include <math.h>
 
+/* A card the owner has already answered in the chat (or means to) must
+ * not sit on the face forever: after this long from arrival (or the last
+ * re-expansion), collapse it and take the Options button with it. The
+ * question can still be answered in the chat. */
+#define OPTIONS_CARD_MS 30000
+
 static lv_obj_t *s_overlay, *s_panel, *s_open;
 static const lv_font_t *s_font;
 static muse_options_t *s_view;
 static uint32_t s_seen_generation, s_seen_revision;
 static bool s_expanded;
+static bool s_button_suppressed;       /* card timed out: no Options button */
+static uint32_t s_expanded_since_ms;   /* lv_tick at arrival / last expansion */
 static lv_point_t s_press_point;
 static bool s_dragged;
 static volatile bool s_shown;   /* read by the boards' touch-hold detectors */
@@ -39,6 +47,7 @@ static void open_options(lv_event_t *e)
 {
     (void)e;
     s_expanded = true;
+    s_expanded_since_ms = lv_tick_get();
     muse_state_poke();
 }
 
@@ -150,8 +159,15 @@ void muse_options_ui_tick(bool available)
     if (have && s_view->generation != s_seen_generation) {
         s_seen_generation = s_view->generation;
         s_expanded = s_view->status == MUSE_OPTIONS_READY;
+        s_button_suppressed = false;
+        s_expanded_since_ms = lv_tick_get();
     }
     if (!have) s_expanded = false;
+    if (have && !s_button_suppressed &&
+        lv_tick_elaps(s_expanded_since_ms) >= OPTIONS_CARD_MS) {
+        s_expanded = false;   /* answered elsewhere, or not now: stop covering the face */
+        s_button_suppressed = true;
+    }
     if (s_view->revision != s_seen_revision) {
         s_seen_revision = s_view->revision;
         lv_obj_clean(s_panel);
@@ -180,7 +196,8 @@ void muse_options_ui_tick(bool available)
     }
     bool unanswered = have && s_view->status == MUSE_OPTIONS_READY;
     if (!unanswered) s_expanded = false;
-    lv_obj_set_flag(s_open, LV_OBJ_FLAG_HIDDEN, !unanswered || !available || s_expanded);
+    lv_obj_set_flag(s_open, LV_OBJ_FLAG_HIDDEN,
+                    !unanswered || !available || s_expanded || s_button_suppressed);
     s_shown = have && available && s_expanded;
     lv_obj_set_flag(s_overlay, LV_OBJ_FLAG_HIDDEN, !s_shown);
 }
