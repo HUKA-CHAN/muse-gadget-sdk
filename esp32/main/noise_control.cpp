@@ -18,7 +18,7 @@
 
 // Local build identifier, reported by device.health as build_id so the
 // running image can be told apart from earlier builds with the same version.
-#define MUSE_BUILD_ID "pin-lock2-20261215"
+#define MUSE_BUILD_ID "pin-lock5-20261216"
 #include "noise_control.h"
 #include "muse_pin.h"
 #if CONFIG_MUSE_WASM_APPS

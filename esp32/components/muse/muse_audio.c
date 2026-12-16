@@ -749,27 +749,29 @@ void muse_audio_boot_beep(void)
     wg1200_buzzer_beep(120);
     return;
 #endif
-    /* PC-98 style "pipo": two short 2 kHz square-ish beeps with a gap.
-     * Runs once at boot, before the voice task, so no speech overlap. */
-    enum { TONE_MS = 120, GAP_MS = 80,
-           N = MUSE_AUDIO_RATE * TONE_MS / 1000,
-           G = MUSE_AUDIO_RATE * GAP_MS / 1000 };
+    /* PC-98 style "pipo": 2 kHz then 1 kHz, 150 ms each, square wave,
+     * no gap -- same as MuseChan's beep_note. Runs once at boot, before
+     * the voice task, so no speech overlap. */
+    enum { TONE_MS = 150, N = MUSE_AUDIO_RATE * TONE_MS / 1000,
+           LEAD_MS = 100, LEAD = MUSE_AUDIO_RATE * LEAD_MS / 1000 };
     static int16_t buf[N];
-    static const int16_t silence[G] = {0};
+    static const int16_t silence[LEAD] = {0};
+    static const int freqs[2] = { 2000, 1000 };
+    static const int amps[2] = { 9000, 6000 };
+    /* Lead-in silence: wake the codec/amp so the first tone's head is
+     * not clipped by the analog ramp-up. */
+    muse_audio_write(silence, LEAD);
     for (int beep = 0; beep < 2; beep++) {
-        float phase = 0;
+        int period = MUSE_AUDIO_RATE / freqs[beep];
+        int ramp = MUSE_AUDIO_RATE * 2 / 1000;
         for (int i = 0; i < N; i++) {
-            float x = (float)i / N;
-            phase += 2.0f * (float)M_PI * 2000.0f / MUSE_AUDIO_RATE;
-            float env = x < 0.05f ? x / 0.05f : (x > 0.9f ? (1.0f - x) / 0.1f : 1.0f);
-            /* Square-ish: fundamental plus a little 3rd harmonic. */
-            float s = sinf(phase) + 0.33f * sinf(3.0f * phase);
-            buf[i] = (int16_t)(s * env * 6000.0f);
+            int16_t v = (i % period) < period / 2 ? (int16_t)amps[beep] : (int16_t)-amps[beep];
+            /* 2 ms ramps at both ends, so it beeps instead of clicking. */
+            if (i < ramp) v = (int16_t)(v * i / ramp);
+            if (N - i < ramp) v = (int16_t)(v * (N - i) / ramp);
+            buf[i] = v;
         }
         muse_audio_write(buf, N);
-        if (beep == 0) {
-            muse_audio_write(silence, G);
-        }
     }
     muse_audio_write_end();
 }
