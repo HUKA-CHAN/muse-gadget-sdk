@@ -338,7 +338,7 @@ dependencies:
       type: service
     version: 0.1.5
   espressif/usb:
-    component_hash: 5bcbf1bde509faef0750bbae5595b38e91cbbbd9aa0e3d308be64f9279b78aa0
+    component_hash: aea02ec226fdd661ab7fed4e760436e5409773f23a70a42127df97508040a379
     dependencies:
     - name: idf
       require: private
@@ -353,7 +353,7 @@ dependencies:
     - esp32p4
     - esp32h4
     - linux
-    version: 1.6.1
+    version: 1.7.0
   espressif/usb_host_uvc:
     component_hash: f20c4e4dea50536e2e29daaf589b5f5984402284c155867daef27d6b64869f78
     dependencies:

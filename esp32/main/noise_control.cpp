@@ -2243,6 +2243,10 @@ static char *build_register_json(void) {
         cJSON_AddNumberToObject(
             cJSON_GetObjectItem(commands, "firmware.update"), "timeout_ms", 660000);
     }
+    add_command(commands, "device.chime",
+                "Play a gentle four-note chime (about 1.2 s). Use before an "
+                "important announcement instead of speaking the chime.",
+                nullptr, nullptr);
 #if CONFIG_MUSE_HATCH
     {
         cJSON *speak_required = cJSON_CreateObject();

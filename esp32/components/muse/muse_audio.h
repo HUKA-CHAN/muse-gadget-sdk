@@ -109,3 +109,5 @@ float muse_audio_level(const int16_t *mono, size_t frames);
 void muse_audio_chirp(int rising);
 /* Two-note "ping" for a reply that just arrived. */
 void muse_audio_notify(void);
+/* Gentle four-note chime (E5 C5 D5 G5, 300 ms each, ~1.2 s blocking). */
+void muse_audio_chime(void);

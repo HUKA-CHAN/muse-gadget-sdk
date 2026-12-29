@@ -762,3 +762,54 @@ void muse_audio_notify(void)
     }
 }
 #endif
+
+void muse_audio_chime(void)
+{
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    wg1200_buzzer_beep(120);
+    return;
+#endif
+    /* Gentle four-note chime ("pin-pon-pan-pon": E5 C5 D5 G5), 300 ms
+     * each with a bell-like decay -- an attention sound that does not
+     * startle, e.g. ahead of an earthquake early-warning announcement.
+     * Blocking: about 1.2 s. Call from its own task, not a session task. */
+    enum { MS = 300, N = MUSE_AUDIO_RATE * MS / 1000 };
+    static int16_t buf[N];
+    static const float NOTES[] = { 659.3f, 523.3f, 587.3f, 784.0f };
+    for (size_t k = 0; k < sizeof(NOTES) / sizeof(NOTES[0]); k++) {
+        float phase = 0;
+        for (int i = 0; i < N; i++) {
+            float x = (float)i / N;
+            phase += 2.0f * (float)M_PI * NOTES[k] / MUSE_AUDIO_RATE;
+#if CONFIG_MUSE_BOARD_M5STACK_STACKCHAN
+            /* StackChan's small speaker (AW88298) renders a decaying
+             * near-sine at 523-784 Hz far quieter than speech at the
+             * same peak level (owner report 2026-12-29: speech normal,
+             * chime quiet, while the Waveshare 1.75C was fine). Keep
+             * the peak about the same but sustain the note and add
+             * harmonics into the 1-3 kHz band speech occupies, with
+             * soft saturation: about +6 dB RMS, no higher peak. */
+            float env = (x < 0.03f ? x / 0.03f : 1.0f) * expf(-1.0f * x);
+            if (x > 0.9f) env *= (1.0f - x) / 0.1f;
+            float v = (sinf(phase) + 0.5f * sinf(2.0f * phase)
+                       + 0.35f * sinf(3.0f * phase)
+                       + 0.2f * sinf(4.0f * phase)) / 1.4f;
+            buf[i] = (int16_t)(tanhf(v * env * 1.8f) * 26000.0f);
+#else
+            float env = (x < 0.03f ? x / 0.03f : 1.0f) * expf(-3.0f * x);
+            float v = sinf(phase) + 0.25f * sinf(2.0f * phase);
+            buf[i] = (int16_t)(v * env * 24000.0f);
+#endif
+        }
+        muse_audio_write(buf, N);
+    }
+    muse_audio_write_end();
+}
+
+/* Task wrapper for device.chime (app.c spawns this). */
+void muse_audio_chime_task(void *arg)
+{
+    (void)arg;
+    muse_audio_chime();
+    vTaskDelete(NULL);
+}

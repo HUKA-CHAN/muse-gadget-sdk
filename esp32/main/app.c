@@ -62,6 +62,7 @@
 #endif
 #include "device_key.h"
 #include "wifi_mgr.h"
+#include "lan_alert.h"
 #include "wifi_known.h"
 #include "network_proxy_tls.h"
 #include "customer_product_info.h"
@@ -147,6 +148,7 @@
 #include "muse_settings.h"
 #include "muse_passcode.h"
 #include "muse_voice.h"
+#include "muse_audio.h"
 #include "muse_clock.h"
 // Muse joins Wi-Fi from its own settings, before or without pairing.
 #define WIFI_WITHOUT_PAIRING 1
@@ -4879,6 +4881,17 @@ static cJSON *on_ws_command(
         cJSON_AddBoolToObject(async, "_async", true);
         return async;
     }
+    if (strcmp(command, "device.chime") == 0) {
+        /* Gentle four-note chime; runs in its own task so the ~1.2 s of
+         * blocking audio writes never stalls this session task. */
+        extern void muse_audio_chime_task(void *arg);
+        if (xTaskCreate(muse_audio_chime_task, "chime", 4096, NULL, 4, NULL) != pdPASS) {
+            return command_error("out_of_memory", "failed to start chime");
+        }
+        cJSON *result = cJSON_CreateObject();
+        cJSON_AddBoolToObject(result, "ok", true);
+        return result;
+    }
 #if CONFIG_MUSE_HATCH
     if (strcmp(command, "device.speak") == 0) {
         cJSON *text = cJSON_GetObjectItem(params, "text");
@@ -6847,6 +6860,7 @@ void app_run(void) {
 
     wifi_mgr_init();
     heap_snapshot("after wifi_mgr_init");
+    lan_alert_start();  /* LAN alert endpoint (Pi notifier), no-op without token */
 #if CONFIG_HOMEHUB_DEVICE_KEY_AUTH
     // SNTP plus the NVS time floor, for attestation checks.
     noise_device_key_time_init();
