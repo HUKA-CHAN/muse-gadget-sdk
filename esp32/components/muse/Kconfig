@@ -594,6 +594,19 @@ menu "Muse"
             real tokens in the per-build sdkconfig only; never commit
             one here.
 
+    config MUSE_LAN_ALERT_TOKEN
+        string "LAN alert auth token (X-Alert-Auth for POST /alert)"
+        depends on MUSE_HATCH
+        default ""
+        help
+            When set, a LAN-only HTTP endpoint (port 18080) accepts
+            POST /alert {"text":"...","chime":true} from the home
+            Raspberry Pi resident notifier (earthquake early warning
+            / rain), requiring this token in the X-Alert-Auth header,
+            a private peer address, and an unlocked boot PIN. Keep
+            real tokens in the per-build sdkconfig only; never commit
+            one here.
+
     config MUSE_PHOTO_UPLOAD_TOKEN
         string "Photo upload auth token (sent as the X-Photo-Auth header)"
         depends on MUSE_HATCH

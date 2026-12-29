@@ -38,6 +38,7 @@ set(GADGET_SRCS
     "stack_monitor.c"
     "bug_report.c"
     "ota.c"
+    "lan_alert.c"
     "image_fetch.c"
     "session_image.c"
     "mg_face.c"
@@ -72,6 +73,7 @@ set(GADGET_REQUIRES
     esp_event
     esp_netif
     esp_http_client
+    esp_http_server
     app_update
     bootloader_support   # otadata entries (commit_pending_image)
     esp_app_format
